@@ -1,0 +1,46 @@
+#!/usr/bin/env bash
+# Install this repo's T3 Code settings into ~/.t3/userdata on Linux or macOS: settings.json and
+# client-settings.json are merged over the machine's own (this repo's keys win, and it keeps only those that differ from T3's defaults), then what only one kind
+# of machine gets, the profile's t3-settings.json (also the providers, the models and the MCP
+# servers every agent gets: the shared settings choose none) and t3-client-settings.json, if there are. A server's token stays as the machine has it; on a new machine, add it in T3's Settings.
+# The theme in themes/ is copied in (pick it in Settings → Appearance). The shortcuts stay the
+# machine's own: T3 Code's defaults suit Linux and the Mac. Quit T3 Code first: it rewrites these
+# files while it runs. Requires jq.
+#
+#   t3/install PROFILE
+set -euo pipefail
+
+REPO="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib.sh
+. "$REPO/../lib.sh"
+DEST="$HOME/.t3/userdata"
+profile="${1:-}"
+here="$(profile_dir "$profile")" || { echo "usage: $0 PROFILE" >&2; exit 1; }
+if pgrep -f 'T3 ?Code|t3code' >/dev/null; then
+  echo "T3 Code is running: quit it, then run this again." >&2
+  exit 1
+fi
+mkdir -p "$DEST"
+for name in settings.json client-settings.json; do
+  # What was there before the first install, once
+  [[ ! -f $DEST/$name || -f $DEST/$name.before-agent-setup ]] || cp -p "$DEST/$name" "$DEST/$name.before-agent-setup"
+  [[ -f $DEST/$name ]] || echo '{}' >"$DEST/$name"
+done
+merged="$(jq -s '.[0] * .[1]' "$DEST/settings.json" "$REPO/settings.json")"
+printf '%s\n' "$merged" >"$DEST/settings.json"
+for layer in "$REPO/client-settings.json" "$here/t3-client-settings.json"; do
+  [[ -f $layer ]] || continue
+  merged="$(jq -s '.[0] * .[1]' "$DEST/client-settings.json" "$layer")"
+  printf '%s\n' "$merged" >"$DEST/client-settings.json"
+done
+extra="$here/t3-settings.json"
+if [[ -f $extra ]]; then
+  merged="$(jq -s --arg home "$HOME" '
+    .[0] * (.[1] | walk(if type == "string" and startswith("$HOME/") then $home + .[5:] else . end))
+    | if .mcpServers then .mcpServers |= map_values(if .transport.type == "http" then .transport.headers //= [] else . end) else . end
+  ' "$DEST/settings.json" "$extra")"
+  printf '%s\n' "$merged" >"$DEST/settings.json"
+fi
+mkdir -p "$DEST/themes"
+install -m644 "$REPO"/themes/*.json "$DEST/themes/"
+echo "Installed T3 Code's settings into ${DEST/#$HOME/~}."

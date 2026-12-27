@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# Every hook name here without a file of its own links to this: it runs the repo's own hook of that name, as
+# git would without a hooks path (which otherwise hides .git/hooks for every hook type).
+own="$(git rev-parse --path-format=absolute --git-common-dir)/hooks/$(basename "$0")"
+[ -x "$own" ] && exec "$own" "$@"
+exit 0

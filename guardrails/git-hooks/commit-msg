@@ -1,0 +1,14 @@
+#!/bin/sh
+# commit-msg for me and every assistant on the machine: refuses a message that credits an AI
+# (a Co-Authored-By trailer naming one, a "Generated with" footer, an assistant session link),
+# since commits and pull requests carry no AI attribution. Then it runs the repo's own commit-msg,
+# as chain does for the other hook names (core.hooksPath hides .git/hooks).
+ai='(claude|anthropic|openai|chatgpt|codex|copilot|gemini|deepseek|opencode)'
+if grep -v '^#' "$1" | grep -qiE "^co-authored-by:.*$ai|generated (with|by) .*$ai|claude\.ai/code|chatgpt\.com/codex"; then
+  echo "commit-msg: refused. The message credits an AI; remove these lines:" >&2
+  grep -v '^#' "$1" | grep -iE "^co-authored-by:.*$ai|generated (with|by) .*$ai|claude\.ai/code|chatgpt\.com/codex" | sed 's/^/  /' >&2
+  exit 1
+fi
+own="$(git rev-parse --path-format=absolute --git-common-dir)/hooks/commit-msg"
+[ -x "$own" ] && exec "$own" "$@"
+exit 0

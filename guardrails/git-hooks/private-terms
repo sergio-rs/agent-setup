@@ -1,0 +1,226 @@
+#!/usr/bin/env python3
+"""Refuse a push that would publish a private term: my name, a hostname, an address.
+
+pre-push runs it as `private-terms URL`, with git's lines on stdin. public-repos, in the folder above this
+one, lists the repos whose pushes anyone can read, one a line: `owner/name FILE [WORD...]`. FILE holds the
+terms, one a line (case ignored, # for a note), and stays out of every repo. A WORD is one that repo may
+say though a term is in it, such as my GitHub name. A push to any other repo goes through unread.
+
+It reads what a later commit can't take back, in every commit and tag the remote doesn't have yet: the
+message, the emails, the paths it adds, and each line that wasn't in the files it changes. It asks the remote
+what it has, as this clone's idea of it can be old. It doesn't look inside images or other binary files,
+nor at the authors' names, and nothing here sees a pull request's text. When it can't check, it refuses. A
+hit names the commit, the place and the term's line in FILE, never the term, so it can be pasted.
+"""
+from functools import lru_cache
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import unicodedata
+
+LIST = Path(__file__).resolve().parent.parent / "public-repos"
+NOREPLY = b"@users.noreply.github.com"  # GitHub's addresses that are made to be public
+
+
+class Unchecked(Exception):
+    """Something kept the push from being read."""
+
+
+def plain(text):
+    """TEXT as terms are compared: one case, and accents written one way (macOS splits them in paths)."""
+    return unicodedata.normalize("NFC", text.casefold())
+
+
+def decode(data, *encodings):
+    """DATA read as UTF-8, as Windows-1252, as Latin-1 and as ENCODINGS, one after the other: what says how it is written can be
+    wrong, and one odd byte must not hide the accents of the rest."""
+    texts = []
+    for encoding in ("utf-8", "cp1252", "latin-1", *encodings):
+        try:
+            texts.append(data.decode(encoding, "replace"))
+        except LookupError:  # an encoding Python doesn't know
+            pass
+    return "\n".join(dict.fromkeys(texts))
+
+
+def lines_of(path):
+    """(number, line) for each line that isn't empty or a note."""
+    lines = enumerate(path.read_text(encoding="utf-8-sig").splitlines(), 1)
+    return [(n, line.strip()) for n, line in lines if line.strip() and not line.strip().startswith("#")]
+
+
+def listed(url):
+    """(terms file as it is written there, the words it may say) of the repo at URL (https, ssh or a path), or None."""
+    repo = re.sub(r"(/\.?)+(?=/|$)", "", url.lower())  # "//", "/./" and a "/" at the end lead to the same place
+    repo = re.sub(r"\.git$", "", repo)
+    for _, line in lines_of(LIST):
+        name, *rest = line.split()
+        if re.search(rf"(^|[/:]){re.escape(name.lower())}$", repo):
+            return (rest or [""])[0], [plain(word) for word in rest[1:]]
+    return None
+
+
+def git(*args, stdin=b""):
+    r = subprocess.run(["git", *args], input=stdin, stdout=subprocess.PIPE)
+    if r.returncode:
+        raise Unchecked(f"git {args[0]} failed")
+    return r.stdout
+
+
+class Objects:
+    """The repo's objects, read through one git process."""
+
+    def __init__(self):
+        self.git = subprocess.Popen(["git", "cat-file", "--batch"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+
+    def read(self, name):
+        """(type, bytes) of the object NAME."""
+        self.git.stdin.write(name.encode() + b"\n")
+        self.git.stdin.flush()
+        head = self.git.stdout.readline().split()
+        if len(head) != 3:
+            raise Unchecked(f"{name[:9]} isn't in this clone")
+        return head[1].decode(), self.git.stdout.read(int(head[2]) + 1)[:-1]
+
+
+def changes(parents):
+    """PARENTS is commit -> how many it has. Gives commit -> path -> its (old mode, old blob, new mode, new blob) against each parent. A file that is the
+    same as in one of a merge's parents isn't the merge's own change, and is left out."""
+    out = git("diff-tree", "--stdin", "-r", "-m", "--root", "-z", "--raw", "--no-renames", "--no-abbrev",
+              "--no-ext-diff", stdin="".join(f"{c}\n" for c in parents).encode())
+    found, commit = {c: {} for c in parents}, None
+    parts = iter(out.split(b"\0"))
+    for part in parts:
+        if part.startswith(b":"):
+            old_mode, new_mode, old, new, _ = part[1:].decode().split()
+            found[commit].setdefault(next(parts), []).append((old_mode, old, new_mode, new))
+        elif part:
+            commit = part.decode().strip()
+    return {c: {p: v for p, v in paths.items() if len(v) == max(parents[c], 1)} for c, paths in found.items()}
+
+
+class Search:
+    def __init__(self, terms, allowed):
+        self.terms, self.allowed, self.found = terms, allowed, []
+
+    def hits(self, text):
+        text = plain(text)
+        for word in self.allowed:
+            text = text.replace(word, "\0")
+        return [n for n, term in self.terms if term in text]
+
+    def look(self, where, text):
+        self.found += [f"  {where}: term {n}" for n in self.hits(text)]
+
+    def name(self, text):
+        """TEXT to show in a message, unless it holds a term itself."""
+        return "(a name with a private term)" if self.hits(text) else text
+
+    def headers(self, where, data):
+        """A commit's or a tag's emails and message."""
+        head, _, body = data.partition(b"\n\n")
+        encoding = [e.decode("latin-1") for e in re.findall(rb"^encoding (\S+)$", head, re.M)]
+        for email in re.findall(rb"^(?:author|committer|tagger) .*<(.*)>", head, re.M):
+            if not email.endswith(NOREPLY):
+                self.look(f"{where} email", decode(email))
+        for name in re.findall(rb"^tag (.*)$", head, re.M):
+            self.look(f"{where} name", decode(name))
+        for tag in re.findall(rb"^mergetag (.*(?:\n .*)*)", head, re.M):  # a signed tag that was merged, whole
+            self.headers(f"{where} merged tag", tag.replace(b"\n ", b"\n"))
+        for n, line in enumerate(body.split(b"\n"), 1):
+            self.look(f"{where} message:{n}", decode(line, *encoding))
+
+    def file(self, commit, path, versions, before, objects, clean):
+        name = path.decode(errors="replace")
+        if all(old_mode == "000000" for old_mode, *_ in versions):
+            self.look(f"{commit} a new path", decode(path))
+        _, _, mode, new = versions[0]
+        if mode in ("000000", "160000") or new in clean:  # deleted, or a submodule
+            return
+        _, data = objects.read(new)
+        # The whole file first: nearly all have no term, and going line by line costs memory and time.
+        lines = [] if b"\0" in data or not self.hits(decode(data)) else [(n, line, self.hits(decode(line))) for n, line in enumerate(data.split(b"\n"), 1)]
+        lines = [entry for entry in lines if entry[2]]
+        if not lines:
+            clean.add(new)
+            return
+        for n, line, terms in lines:
+            if line.rstrip(b"\r") not in before():
+                self.found += [f"  {commit} {self.name(name)}:{n}: term {term}" for term in terms]
+
+
+def lines_before(paths, objects):
+    """Gives, and reads once if it's ever asked, each line of the files a commit changes as they were: one that
+    moves, in a file or with it, is out already."""
+    @lru_cache(None)
+    def lines():
+        old = {old for versions in paths.values() for mode, old, _, _ in versions if mode not in ("000000", "160000")}
+        return {line.rstrip(b"\r") for blob in old for line in objects.read(blob)[1].split(b"\n")}
+    return lines
+
+
+def check(url, updates, search):
+    """Fills SEARCH. Gives whether the remote has commits that this clone doesn't."""
+    objects = Objects()
+    tips = []
+    there = {line.split(b"\t")[0].decode() for line in git("ls-remote", url).splitlines()}
+    for new, ref in updates:
+        search.look("a branch's or tag's name", decode(ref))
+        kind, data = objects.read(new)
+        while kind == "tag" and new not in there:
+            search.headers(f"tag {new[:9]}", data)
+            new = data.split(b"\n", 1)[0].split()[1].decode()
+            kind, data = objects.read(new)
+        if new in there:
+            continue
+        if kind != "commit":
+            raise Unchecked("a tag of something that is no commit can't be read")
+        tips.append(new)
+    known = git("cat-file", "--batch-check=%(objectname)", stdin="".join(f"{t}\n" for t in there).encode()).decode()
+    known = [line for line in known.splitlines() if " " not in line]  # "<name> missing": the remote's alone
+    commits = git("rev-list", "--parents", "--stdin", stdin="".join(f"{t}\n" for t in tips + [f"^{k}" for k in known]).encode())
+    commits = {commit: len(parents) for commit, *parents in map(str.split, commits.decode().splitlines())}
+    clean = set()
+    for commit in commits:
+        search.headers(commit[:9], objects.read(commit)[1])
+    for commit, paths in changes(commits).items():
+        before = lines_before(paths, objects)
+        for path, versions in paths.items():
+            search.file(commit[:9], path, versions, before, objects, clean)
+    return len(known) < len(there)
+
+
+def main(url):
+    if not LIST.is_file() or not (entry := listed(url)):
+        return 0
+    file, allowed = entry
+    path = Path(file).expanduser()
+    terms = [(n, plain(term)) for n, term in lines_of(path)] if file and path.is_file() else []
+    search = Search(terms, allowed)
+    url_shown, file, behind = search.name(url), search.name(file), False
+    os.environ["GIT_NO_REPLACE_OBJECTS"] = "1"  # read what is sent, not what `git replace` shows here
+    try:
+        if not terms:
+            raise Unchecked(f"{file or 'its line in public-repos'} has no terms to look for")
+        updates = [line.split(b" ") for line in sys.stdin.buffer.read().split(b"\n") if line.strip()]
+        updates = [(new.decode(), ref) for _, new, ref, _ in updates if new.strip(b"0")]  # all zeros: deleting a branch
+        if updates:
+            behind = check(url, updates, search)
+    except Unchecked as e:
+        print(f"private-terms: {url_shown} is public and this push couldn't be checked: {e}. Not pushed.", file=sys.stderr)
+        return 1
+    found = search.found
+    if found:
+        more = f"\n  and {len(found) - 20} more" if len(found) > 20 else ""
+        print(f"private-terms: {url_shown} is public, and this push has private terms (lines of {file}):\n"
+              + "\n".join(found[:20]) + more + "\nNot pushed. Rewrite the commits that hold them: a later commit "
+              "wouldn't take them back."
+              + ("\nBut run git fetch first: the remote has commits this clone doesn't, so some may be out already."
+                 if behind else ""), file=sys.stderr)
+    return bool(found)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1]))

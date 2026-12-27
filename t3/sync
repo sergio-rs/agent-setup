@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Copy this machine's T3 Code setup back into the repo. Never the other way, and never commits:
+# review with `git diff`, then commit. Requires jq; runs on macOS's bash 3.2.
+#
+#   t3/sync PROFILE     what that profile sets for itself stays out of the shared files
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib.sh
+. "$HERE/../lib.sh"
+LIVE="$HOME/.t3/userdata"
+profile="${1:-}"
+here="$(profile_dir "$profile")" || { echo "usage: $0 PROFILE" >&2; exit 1; }
+warn() { printf '!! %s\n' "$1"; }
+
+# Refresh only the keys these files already hold, so MCP servers (tokens), per-project settings and
+# providers, models and anything a new T3 version adds never reach the repo by themselves.
+for name in settings.json client-settings.json; do
+  if [[ ! -f $LIVE/$name ]]; then
+    warn "not found, skipped: ~/.t3/userdata/$name"
+    continue
+  fi
+  own='{}'
+  [[ ! -f $here/t3-$name ]] || own="$(cat "$here/t3-$name")"
+  refreshed="$(jq --argjson own "$own" --slurpfile held "$HERE/$name" -f "$HERE/filter.jq" "$LIVE/$name")"
+  untracked="$(jq -r --slurpfile held "$HERE/$name" 'keys - ($held[0] | keys) | join(", ")' "$LIVE/$name")"
+  printf '%s\n' "$refreshed" >"$HERE/$name"
+  [[ -z $untracked ]] || warn "$name has keys this repo doesn't keep (add one by hand if it's worth it, never a secret): $untracked"
+done
+# Themes: only the ones already here, so a machine's own stay its own.
+for file in $(cd "$HERE" && ls themes/*.json); do
+  if [[ -f $LIVE/$file ]]; then cp "$LIVE/$file" "$HERE/$file"; else warn "not found, skipped: ~/.t3/userdata/$file"; fi
+done
+
+git -C "$HERE" status --short -- .

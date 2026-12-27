@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Stands before the real docker in PATH and refuses a privileged container: it gets the machine's own
+# devices, so a systemd inside one takes the screen and ends the desktop session. Everything else goes
+# straight through. Only `docker run`, `docker create` and `docker compose` are looked at.
+# ALLOW_PRIVILEGED=1 docker ... lets one through, on purpose.
+set -euo pipefail
+
+real=""
+while IFS= read -r candidate; do
+  [[ $candidate -ef ${BASH_SOURCE[0]} ]] || { real=$candidate; break; }
+done < <(type -aP docker)
+[[ -n $real ]] || { echo "docker: not installed (only the guard is, ${BASH_SOURCE[0]})" >&2; exit 127; }
+
+refuse() {
+  cat >&2 <<'EOF'
+docker: refused, a privileged container gets this machine's screen, keyboard and disks.
+  Give it only what it needs (--device, --cap-add), or test systemd in a virtual machine:
+  QEMU in a normal container, with --device /dev/kvm.
+  ALLOW_PRIVILEGED=1 docker ... lets it through: an agent asks the user first.
+EOF
+  exit 1
+}
+
+if [[ ${ALLOW_PRIVILEGED:-} != 1 ]]; then
+  command="" before=() stdin=""
+  for arg in "$@"; do
+    case "$command:$arg" in
+      :run | :create) command=run ;;
+      :exec | :build | :buildx) break ;;
+      :compose) command=compose; before+=("$arg") ;;
+      run:--privileged | run:--privileged=true | run:--privileged=1) refuse ;;
+      compose:up | compose:run | compose:create)
+        # Compose itself says what its files, overrides and variables add up to.
+        if [[ -z $stdin ]] && "$real" "${before[@]}" config 2>/dev/null </dev/null |
+          grep -E '^    privileged: true$' >/dev/null; then refuse; fi
+        break
+        ;;
+      compose:-) stdin=1 ;; # its file comes from stdin, which can be read only once
+      *) before+=("$arg") ;;
+    esac
+  done
+fi
+exec "$real" "$@"

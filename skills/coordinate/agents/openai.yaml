@@ -1,0 +1,3 @@
+interface:
+  display_name: "Coordinate"
+  short_description: "Run several tasks at once, each reviewed"

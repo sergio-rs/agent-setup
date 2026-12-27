@@ -1,0 +1,100 @@
+#!/usr/bin/env bash
+# Install the guardrails: limits that hold whatever an agent decides, and for people too.
+# - git hooks, in ~/.config/git/hooks: pre-push refuses a force push, and a push of a
+#   private term to a repo in the profile's public-repos file (git-hooks/private-terms). If the profile's guardrails file
+#   names them, also commit-msg (refuses AI attribution) and pre-commit (gitleaks on what is staged).
+#   chain runs the repo's own hook of every other name, since a hooks path hides .git/hooks.
+#   core.hooksPath is set for the whole machine unless that folder was there before: then the
+#   machine already decides which repos use it.
+# - docker, in ~/.local/bin: stands before the real one and refuses a privileged container.
+# - on Linux, a memory cap on everything T3 Code's agents run (t3-memory.conf). With
+#   temp-files in that file, Claude Code's are deleted a week after their last use (claude-tmp.conf)
+# A hook that was edited on the machine is kept and reported; --force replaces it.
+#
+#   guardrails/install PROFILE [--force]
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib.sh
+. "$HERE/../lib.sh"
+profile="${1:-}"
+force="${2:-}"
+here="$(profile_dir "$profile")" || { echo "usage: $0 PROFILE [--force]" >&2; exit 1; }
+wants() { [[ -f $here/guardrails ]] && grep -qx "$1" "$here/guardrails"; }
+
+# put SRC DEST MODE: a copy, not a link, so moving this repo can't switch a guardrail off.
+put() {
+  local src=$1 dest=$2 mode=$3
+  [[ -L $dest && $(readlink "$dest") == chain ]] && rm "$dest"  # made below, for a hook it had no file for
+  if [[ -e $dest ]] && ! cmp -s "$src" "$dest" && [[ $force != --force ]]; then
+    echo "kept   ~${dest#"$HOME"} (it differs from this repo's; --force replaces it)"
+    return
+  fi
+  [[ -L $dest ]] && rm "$dest"
+  mkdir -p "$(dirname "$dest")"
+  install -m"$mode" "$src" "$dest"
+}
+
+hooks="$HOME/.config/git/hooks"
+# used: whether git takes its hooks from there in a clone of the first listed repo. The setting can depend on the
+# clone's remote (includeIf), so it is asked in one.
+used() {
+  local probe status=0
+  probe=$(mktemp -d)
+  git init -q "$probe"
+  git -C "$probe" remote add origin "git@github.com:$(sed -n 's/^\([^# ][^ ]*\) .*/\1/p' "$here/public-repos" | head -1).git"
+  [[ $(git -C "$probe" config --type=path core.hooksPath) == "$hooks" ]] || status=1
+  rm -rf "$probe"
+  return "$status"
+}
+[[ -e $hooks ]] && had_hooks=1 || had_hooks=""
+if [[ -z $had_hooks && -n $(git config --global core.hooksPath || true) ]]; then
+  echo "skipped the git hooks: this machine has a hooks path of its own"
+else
+  names=(pre-push)
+  for name in commit-msg pre-commit; do ! wants "$name" || names+=("$name"); done
+  for name in "${names[@]}" chain private-terms; do put "$HERE/git-hooks/$name" "$hooks/$name" 755; done
+  for name in applypatch-msg commit-msg post-applypatch post-checkout post-commit post-merge \
+    post-rewrite pre-applypatch pre-auto-gc pre-commit pre-merge-commit prepare-commit-msg \
+    pre-rebase push-to-checkout; do
+    [[ -e $hooks/$name ]] || ln -s chain "$hooks/$name"
+  done
+  [[ -n $had_hooks ]] || git config --global core.hooksPath "$hooks"
+  echo "git hooks: ${names[*]}"
+  if [[ -f $here/public-repos ]]; then
+    list="$HOME/.config/git/public-repos"
+    put "$here/public-repos" "$list" 644
+    if cmp -s "$here/public-repos" "$list" && cmp -s "$HERE/git-hooks/pre-push" "$hooks/pre-push" &&
+      cmp -s "$HERE/git-hooks/private-terms" "$hooks/private-terms" && used; then
+      echo "checked for private terms before a push: $(grep -c '^[^#]' "$list") repos"
+    else
+      echo "NOT checked for private terms before a push: a file above was kept (run it again" >&2
+      echo "  with --force), or git's core.hooksPath isn't $hooks in those repos" >&2
+      exit 1
+    fi
+  fi
+fi
+
+if type -P docker >/dev/null; then
+  put "$HERE/docker" "$HOME/.local/bin/docker" 755
+  hash -r
+  if [[ $(type -P docker) -ef $HOME/.local/bin/docker ]]; then
+    echo "docker: privileged containers are refused"
+  else
+    echo "NOT refusing privileged containers: put ~/.local/bin before $(dirname "$(type -P docker)") in PATH" >&2
+  fi
+fi
+
+if [[ $(uname) == Linux ]]; then
+  put "$HERE/t3-memory.conf" "$HOME/.config/systemd/user/app-t3code.slice.d/memory.conf" 644
+  systemctl --user daemon-reload 2>/dev/null || true
+  echo "T3 Code's agents: $(grep '^MemoryMax' "$HERE/t3-memory.conf")"
+  if wants temp-files; then
+    put "$HERE/claude-tmp.conf" "$HOME/.config/user-tmpfiles.d/claude-tmp.conf" 644
+    if systemctl --user enable --now systemd-tmpfiles-clean.timer 2>/dev/null; then
+      echo "Claude Code's temp files: deleted a week after their last use"
+    else
+      echo "skipped the temp files' cleanup: no systemd for this user"
+    fi
+  fi
+fi

@@ -1,0 +1,61 @@
+# The README's video. The `readme-video` skill builds it: its STORYBOARD.md has the format.
+# `material` stays outside git: mock/ stages and films T3 Code with my real projects in staged threads, terminal/ runs the real hooks and installer.
+name = "agent-setup"
+logo = "icon.svg"
+material = "~/readme-video/agent-setup"
+wall = "wall-soft.webp"
+
+[start]
+line = "My setup for working with coding agents."
+screen = { image = "takes/threads-end.png" }
+
+[end]
+line = "The rules, the skills and the guardrails, in one repo."
+small = "Made for T3 Code, works without it"
+screen = { image = "takes/later-end.png" }
+
+[[section]]
+title = "Ask once"
+line = "It proposes what to do next, and why."
+shots = [
+  { card = true, clip = "takes/threads.mp4", from = 1.05, to = 2.75, view = [835, 745, 1.2] },
+  { card = true, clip = "takes/threads.mp4", from = 2.75, to = 6.9, pace = 1.1, view = [835, 60, 1.2] },
+]
+
+[[section]]
+title = "A thread for each task"
+line = "Side by side, on whichever machine is free."
+shots = [
+  { card = true, clip = "takes/threads.mp4", from = 7.1, to = 9.05 },
+  { card = true, clip = "takes/threads.mp4", from = 9.05, to = 13.85, pace = 1.15, view = [0, 150, 1.4] },
+]
+
+[[section]]
+title = "A second opinion"
+line = "Another model reviews the code before you see it."
+shots = [
+  { card = true, clip = "takes/later.mp4", from = 2.4, to = 8.8, pace = 1.1, view = [835, 385, 1.2] },
+]
+
+[[section]]
+title = "You decide"
+line = "Nothing is merged without your yes."
+shots = [
+  { card = true, clip = "takes/later.mp4", from = 9.6, to = 11.9, view = [835, 440, 1.2] },
+  { card = true, image = "mock/pics/room-full.png", seconds = 2.2, closer = 1.12 },
+  { card = true, clip = "takes/later.mp4", from = 11.9, to = 17.2, pace = 1.15, view = [835, 745, 1.2] },
+]
+
+[[section]]
+title = "Guardrails, not prompts"
+line = "A bad commit stops here, whichever agent made it."
+shots = [
+  { card = true, clip = "terminal/guardrails.mp4", from = 0.6, to = 7.4, pace = 1.15 },
+]
+
+[[section]]
+title = "One set of rules"
+line = "The same rules and skills, on every machine."
+shots = [
+  { card = true, clip = "terminal/install.mp4", from = 0.4, to = 5.0 },
+]

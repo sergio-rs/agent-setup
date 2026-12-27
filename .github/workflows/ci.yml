@@ -1,0 +1,25 @@
+# Runs test.sh, which checks install.sh against a temporary home, on each pull request.
+# Short jobs: Actions minutes are limited on private repos, and each job rounds up to a minute.
+name: CI
+on:
+  pull_request:
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: git grep -lE '^#!.*(bash|sh)$' | xargs shellcheck -S warning lib.sh
+      - run: ./test.sh
+  macos: # its bash is 3.2. Only while public, when minutes are free: a Mac's cost ten times more
+    if: ${{ !github.event.repository.private }}
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: ./test.sh

@@ -1,0 +1,32 @@
+#!/usr/bin/env bash
+# Global pre-commit hook (core.hooksPath): gitleaks over what is staged, then the repo's own
+# pre-commit hook, if it has one (a global hooks path hides .git/hooks otherwise; the other hook
+# names link to `chain`, which runs the repo's own).
+# Skip it once with `git commit --no-verify`, or SKIP_GITLEAKS=1 for the scan alone.
+set -u
+
+# A repo that shouldn't be scanned (its own hook still runs): git config hooks.skipGitleaks true
+[ "$(git config --type=bool hooks.skipGitleaks)" = true ] && SKIP_GITLEAKS=1
+
+if [ -z "${SKIP_GITLEAKS:-}" ]; then
+    if command -v gitleaks >/dev/null; then
+        gitleaks git --pre-commit --staged --redact --no-banner --verbose --log-level warn || {
+            echo "gitleaks: a secret in what is staged (above). A false positive goes in .gitleaksignore." >&2
+            exit 1
+        }
+    elif command -v docker >/dev/null && docker info >/dev/null 2>&1; then
+        # No binary (sudo pacman -S gitleaks for a faster hook): the same version, on the staged diff.
+        git diff --cached --no-color -U0 | docker run --rm -i zricethezav/gitleaks:v8.30.1 \
+            stdin --redact --no-banner --verbose --log-level warn || {
+            echo "gitleaks: a secret in what is staged (above). Commit with SKIP_GITLEAKS=1 if it isn't one." >&2
+            exit 1
+        }
+    else
+        echo "gitleaks: not installed and docker isn't running; this commit wasn't scanned." >&2
+    fi
+fi
+
+own="$(git rev-parse --path-format=absolute --git-common-dir)/hooks/pre-commit"
+if [ -x "$own" ]; then
+    exec "$own" "$@"
+fi

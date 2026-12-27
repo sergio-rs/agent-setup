@@ -1,0 +1,553 @@
+#!/usr/bin/env bash
+# Runs install.sh and each folder's scripts against a copy of this repo and a temporary home. No
+# network, nothing outside the temporary folder. Prints one line per check and exits non-zero when one fails.
+set -euo pipefail
+unset CODEX_HOME XDG_CONFIG_HOME CLAUDE_CONFIG_DIR  # they would lead out of the temporary homes
+
+REPO="$(cd "$(dirname "$0")" && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+copy="$tmp/repo"
+git -C "$REPO" ls-files -z | while IFS= read -r -d '' f; do
+  [[ -e $REPO/$f ]] || continue
+  mkdir -p "$copy/$(dirname "$f")"
+  cp -p "$REPO/$f" "$copy/$f"
+done
+
+# A private repo with one profile that uses everything a profile can hold; `example` is the one here.
+full="$copy/private/profiles/full"
+mkdir -p "$full/skills/local-skill" "$full/rules"
+printf '\n## Everywhere of mine\n' >"$copy/private/RULES.md"
+printf '\n%s\n## Memory and to-do lists\n%s\n' '<!-- homeserver agents: kept up to date by ./homeserver agents connect -->' '<!-- /homeserver agents -->' >"$full/AGENTS.md"
+printf -- '---\nname: local-skill\n---\n' >"$full/skills/local-skill/SKILL.md"
+echo "models" >"$full/rules/pstack-models.md"
+printf 'commit-msg\npre-commit\ntemp-files\n' >"$full/guardrails"
+printf 'cursor/plugins pstack@cursor-plugins\n# a note\nemilkowalski/skills emil@emilkowalski\n' >"$full/claude-plugins"
+echo '{"skipDangerousModePermissionPrompt": true, "enabledPlugins": {"emil@emilkowalski": false}, "env": {"CLAUDE_CODE_TMPDIR": "/var/tmp"}}' >"$full/claude-settings.json"
+echo '{"toolCallVisibility": "showAll"}' >"$full/t3-client-settings.json"
+cat >"$full/t3-settings.json" <<'EOF'
+{"providerInstances": {"other": {"driver": "opencode", "config": {"binaryPath": "$HOME/.local/bin/other"}}},
+ "mcpServers": {"context7": {"transport": {"type": "http", "url": "https://mcp.context7.com/mcp"}}, "vikunja": {"transport": {"type": "http", "url": "https://tasks.example/mcp"}}}}
+EOF
+
+failed=0
+out="$tmp/out"
+check() {
+  local msg=$1
+  shift
+  if "$@"; then echo "ok   $msg"; else echo "FAIL $msg"; failed=1; fi
+}
+install() { HOME=$1 "$copy/install.sh" full >"$out" 2>&1 || { cat "$out"; return 1; }; }
+links_to() { [[ -L $1 && $(readlink "$1") == "$2" ]]; }
+absent() { [[ ! -e $1 && ! -L $1 ]]; }
+same() { cmp -s "$1" "$2"; }
+lines_matching() { [[ $(grep -c -- "$2" "$3") == "$1" ]]; }
+no_writes() { ! grep -Eq '^(wrote|removed) ' "$out"; }
+mtime() { stat -c %y "$1" 2>/dev/null || stat -f %Fm "$1"; }
+snapshot() {
+  (cd "$1" && find . -type f | LC_ALL=C sort | while IFS= read -r f; do
+    echo "$f $(cksum <"$f") $(mtime "$f")"
+  done)
+}
+foreign_files() {
+  for f in memory/MEMORY.md rules/other.md skills/other/SKILL.md skills/verify/extra.txt; do
+    if [[ -f $1/$f ]]; then echo "$f $(cksum <"$1/$f") $(mtime "$1/$f")"; else echo "$f missing"; fi
+  done
+}
+skill_matches() {
+  local src=$1 dest=$2 f
+  while IFS= read -r f; do
+    cmp -s "$f" "$dest/${f#"$src"/}" || return 1
+  done < <(find "$src" -type f)
+}
+
+json_is() { [[ $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); [d := d[k] for k in sys.argv[2].split(".")]; print(json.dumps(d, sort_keys=True))' "$1" "$2") == "$3" ]]; }
+refuses_plain() { ! "$@" >"$out" 2>&1; }
+mode_is() { [[ $(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1") == "$2" ]]; }
+no_merges() { ! grep -Eq '^(set|added) ' "$out"; }
+
+home="$tmp/home-link"
+mkdir -p "$home/.config/opencode" "$home/.claude"
+echo '{"theme": "dark", "attribution": {"commit": "Co-Authored-By: an assistant"}}' >"$home/.claude/settings.json"
+echo '{"mcpServers": {"vikunja": {"type": "http", "url": "https://tasks.example"}}, "numStartups": 3}' >"$home/.claude.json"
+chmod 600 "$home/.claude.json"
+check "link mode: install.sh succeeds" install "$home"
+check "link mode: ~/.claude/CLAUDE.md links to build/AGENTS.md" links_to "$home/.claude/CLAUDE.md" "$copy/build/AGENTS.md"
+check "link mode: OpenCode AGENTS.md links to build/AGENTS.md" links_to "$home/.config/opencode/AGENTS.md" "$copy/build/AGENTS.md"
+check "link mode: verify links into the repo" links_to "$home/.claude/skills/verify" "$copy/skills/verify"
+check "link mode: local-skill links into the profile" links_to "$home/.claude/skills/local-skill" "$full/skills/local-skill"
+check "link mode: the shared folder is not created" absent "$home/.local/share/homeserver/agents"
+check "link mode: the rules are the shared, the private and the profile's, in that order" [ "$(grep -E '^## (Everywhere|Memory)|^# How' "$copy/build/AGENTS.md" | cut -c1-8 | tr '\n' ,)" == "# How I ,## Every,## Memor," ]
+check "install.sh: an unknown profile is refused" refuses_plain "$copy/install.sh" nobody
+check "link mode: attribution comes from claude/settings.json" json_is "$home/.claude/settings.json" attribution '{"commit": "", "pr": "", "sessionUrl": false}'
+check "link mode: other settings are kept" json_is "$home/.claude/settings.json" theme '"dark"'
+check "link mode: an MCP server already there is kept" json_is "$home/.claude.json" mcpServers.vikunja.url '"https://tasks.example"'
+check "link mode: the rest of ~/.claude.json is kept" json_is "$home/.claude.json" numStartups 3
+check "link mode: ~/.claude.json stays private" mode_is "$home/.claude.json" 600
+ln -s "$copy/skills/dropped" "$home/.claude/skills/dropped"
+ln -s "$home/elsewhere/mine" "$home/.claude/skills/mine"
+check "dropped skill: install.sh succeeds" install "$home"
+check "dropped skill: its dangling link into the repo is removed" absent "$home/.claude/skills/dropped"
+check "dropped skill: a dangling link to somewhere else is kept" links_to "$home/.claude/skills/mine" "$home/elsewhere/mine"
+check "dropped skill: verify's link stays" links_to "$home/.claude/skills/verify" "$copy/skills/verify"
+rm "$home/.claude/skills/mine"
+check "link mode rerun: install.sh succeeds" install "$home"
+check "link mode rerun: changes no setting" no_merges
+
+# One assistant alone: args are its name, its folder, its rules file.
+alone() {
+  local home="$tmp/home-only-$1"
+  mkdir -p "$home/$2"
+  check "only $1: install.sh succeeds" install "$home"
+  check "only $1: it gets the rules" links_to "$home/$2/$3" "$copy/build/AGENTS.md"
+  check "only $1: and the skills" links_to "$home/.agents/skills/coordinate" "$copy/skills/coordinate"
+  check "only $1: nothing is made for the others" [ "$(cd "$home" && ls -d .claude .codex .config/opencode .gemini 2>/dev/null)" = "$2" ]
+}
+alone Codex .codex AGENTS.md
+alone OpenCode .config/opencode AGENTS.md
+alone Antigravity .gemini AGENTS.md
+check "only Antigravity: T3 Code finds the skills too" links_to "$tmp/home-only-Antigravity/.gemini/config/skills" "$tmp/home-only-Antigravity/.agents/skills"
+home="$tmp/home-elsewhere"
+mkdir -p "$home/codex" "$home/config/opencode" "$home/.claude-work"
+echo '{}' >"$home/.claude-work/.claude.json"
+check "folders elsewhere: install.sh succeeds" env HOME="$home" CODEX_HOME="$home/codex" XDG_CONFIG_HOME="$home/config" "$copy/install.sh" example
+for file in codex/AGENTS.md config/opencode/AGENTS.md .claude-work/CLAUDE.md; do
+  check "folders elsewhere: $file gets the rules" links_to "$home/$file" "$copy/build/AGENTS.md"
+done
+check "folders elsewhere: the other Claude account gets the settings" json_is "$home/.claude-work/settings.json" attribution.commit '""'
+check "folders elsewhere: ~/.claude isn't made" absent "$home/.claude"
+mkdir "$tmp/home-none"
+check "no assistant: install.sh says so" bash -c "HOME='$tmp/home-none' '$copy/install.sh' example 2>&1 | grep -q '^no rules linked'"
+
+home="$tmp/home-work"
+mkdir -p "$home/.claude"
+echo '{"numStartups": 3}' >"$home/.claude.json"
+check "example profile: install.sh succeeds" env HOME="$home" "$copy/install.sh" example
+check "example profile: attribution still comes from claude/settings.json" json_is "$home/.claude/settings.json" attribution '{"commit": "", "pr": "", "sessionUrl": false}'
+
+home="$tmp/home-publish"
+shared="$home/.local/share/homeserver/agents"
+mkdir -p "$home/.claude" "$home/.config/opencode" "$shared/memory" "$shared/rules" "$shared/skills/other" "$shared/skills/verify"
+echo "memory index" >"$shared/memory/MEMORY.md"
+echo "models" >"$shared/rules/other.md"
+echo "a skill from elsewhere" >"$shared/skills/other/SKILL.md"
+echo "an extra file in a published skill" >"$shared/skills/verify/extra.txt"
+echo "a drifted copy of the rules" >"$shared/CLAUDE.md"
+mkdir -p "$home/.claude-work" "$home/.claude-notes"  # a second Claude Code account, and a folder that isn't one
+echo '{}' >"$home/.claude-work/.claude.json"
+foreign_before="$(foreign_files "$shared")"
+begin='<!-- homeserver agents: kept up to date by ./homeserver agents connect -->'
+check "publish mode: install.sh succeeds" install "$home"
+check "publish mode: CLAUDE.md equals build/AGENTS.md" same "$shared/CLAUDE.md" "$copy/build/AGENTS.md"
+check "publish mode: verify files are published" skill_matches "$copy/skills/verify" "$shared/skills/verify"
+check "publish mode: grilling files are published" skill_matches "$copy/skills/grilling" "$shared/skills/grilling"
+check "publish mode: files it did not write are unchanged" [ "$(foreign_files "$shared")" == "$foreign_before" ]
+check "publish mode: local-skill is not published" absent "$shared/skills/local-skill"
+check "publish mode: local-skill links into the profile" links_to "$home/.claude/skills/local-skill" "$full/skills/local-skill"
+check "publish mode: local-skill reaches Codex and OpenCode" links_to "$home/.agents/skills/local-skill" "$full/skills/local-skill"
+check "publish mode: local-skill reaches the second Claude account" links_to "$home/.claude-work/skills/local-skill" "$full/skills/local-skill"
+check "publish mode: a ~/.claude-* folder without .claude.json is left alone" absent "$home/.claude-notes/skills"
+check "publish mode: ~/.claude/CLAUDE.md is left to connect" absent "$home/.claude/CLAUDE.md"
+check "publish mode: OpenCode AGENTS.md is left to connect" absent "$home/.config/opencode/AGENTS.md"
+check "publish mode: ~/.claude/skills/verify is left to connect" absent "$home/.claude/skills/verify"
+check "publish mode: CLAUDE.md has connect's begin marker once" lines_matching 1 "^$begin\$" "$shared/CLAUDE.md"
+check "publish mode: pstack's models are published" same "$full/rules/pstack-models.md" "$shared/rules/pstack-models.md"
+check "publish mode: claude/settings.json is published" same "$copy/claude/settings.json" "$shared/claude/settings.json"
+check "publish mode: ~/.claude/settings.json is left to connect" absent "$home/.claude/settings.json"
+check "publish mode: CLAUDE.md has one memory and to-do lists heading" lines_matching 1 '^#.*emory and to-do lists' "$shared/CLAUDE.md"
+
+mkdir -p "$home/.claude/skills"
+ln -s "$shared/skills/dropped" "$home/.claude/skills/dropped"
+ln -s "$shared/skills/dropped" "$home/.agents/skills/dropped"
+ln -s "$shared/skills/other" "$home/.claude/skills/other"
+check "publish mode, dropped skill: install.sh succeeds" install "$home"
+check "publish mode, dropped skill: its dangling link into the folder is removed" absent "$home/.claude/skills/dropped"
+check "publish mode, dropped skill: Codex and OpenCode's link is removed too" absent "$home/.agents/skills/dropped"
+check "publish mode, dropped skill: a link to a skill still in the folder stays" links_to "$home/.claude/skills/other" "$shared/skills/other"
+
+before="$(snapshot "$shared")"
+check "rerun: install.sh succeeds" install "$home"
+check "rerun: the folder is unchanged, mtimes included" [ "$(snapshot "$shared")" == "$before" ]
+check "rerun: prints no wrote or removed line" no_writes
+
+mkdir -p "$copy/skills/verify/notes"
+echo helper >"$copy/skills/verify/helper.txt"
+echo deep >"$copy/skills/verify/notes/deep.txt"
+check "added skill files: install.sh succeeds" install "$home"
+check "added skill files: helper.txt is published" same "$copy/skills/verify/helper.txt" "$shared/skills/verify/helper.txt"
+check "added skill files: notes/deep.txt is published" same "$copy/skills/verify/notes/deep.txt" "$shared/skills/verify/notes/deep.txt"
+rm -r "$copy/skills/verify/helper.txt" "$copy/skills/verify/notes"
+check "removed skill files: install.sh succeeds" install "$home"
+check "removed skill files: helper.txt is gone" absent "$shared/skills/verify/helper.txt"
+check "removed skill files: the emptied notes folder is gone" absent "$shared/skills/verify/notes"
+check "removed skill files: the output names each removal" lines_matching 2 '^removed ~/.local/share/homeserver/agents/skills/verify/' "$out"
+check "removed skill files: verify/SKILL.md stays" same "$copy/skills/verify/SKILL.md" "$shared/skills/verify/SKILL.md"
+check "removed skill files: files it did not write are unchanged" [ "$(foreign_files "$shared")" == "$foreign_before" ]
+
+printf '%s\n' memory/MEMORY.md skills/../rules/other.md >>"$shared/.install-sh-published"
+check "manifest lines outside skills/: install.sh succeeds" install "$home"
+check "manifest lines outside skills/: files it did not write are unchanged" [ "$(foreign_files "$shared")" == "$foreign_before" ]
+
+# claude/install, t3/install and t3/sync, in a temporary home with stand-ins for claude and pgrep.
+bin="$tmp/bin"
+home="$tmp/home-setup"
+userdata="$home/.t3/userdata"
+mkdir -p "$bin" "$home/.claude" "$home/.claude-second" "$userdata"
+cat >"$bin/claude" <<'SH'
+#!/bin/sh
+echo "${CLAUDE_CONFIG_DIR:-default} $*" >>"$HOME/claude-calls"
+SH
+running() { printf '#!/bin/sh\nexit %s\n' "$1" >"$bin/pgrep"; }  # 0: T3 Code runs, 1: it doesn't
+printf '#!/bin/sh\necho "$*" >>"$HOME/systemctl-calls"\n' >"$bin/systemctl"  # never this machine's own
+running 1
+chmod +x "$bin"/*
+run() { HOME="$home" PATH="$bin:$PATH" "$@" >"$out" 2>&1 || { cat "$out"; return 1; }; }
+refuses() { ! HOME="$home" PATH="$bin:$PATH" "$@" >"$out" 2>&1; }
+
+echo '{"theme": "light"}' >"$home/.claude/settings.json"
+echo '{}' >"$home/.claude-second/.claude.json"
+check "claude/install: succeeds" run "$copy/claude/install" full
+check "claude/install: the profile's settings are merged" json_is "$home/.claude/settings.json" skipDangerousModePermissionPrompt true
+check "claude/install: the design skills are off by default" json_is "$home/.claude/settings.json" enabledPlugins '{"emil@emilkowalski": false}'
+check "claude/install: temp files go to the disk" json_is "$home/.claude/settings.json" env '{"CLAUDE_CODE_TMPDIR": "/var/tmp"}'
+check "claude/install: the machine's other settings are kept" json_is "$home/.claude/settings.json" theme '"light"'
+check "claude/install: the second account gets the settings" json_is "$home/.claude-second/settings.json" skipDangerousModePermissionPrompt true
+check "claude/install: both accounts get pstack" lines_matching 2 'install pstack@cursor-plugins' "$home/claude-calls"
+check "claude/install: the default account isn't named" lines_matching 1 '^default plugin install pstack' "$home/claude-calls"
+rm "$home/claude-calls" "$home/.claude/settings.json"
+check "claude/install, example profile: succeeds" run "$copy/claude/install" example
+check "claude/install, example profile: installs no plugin" absent "$home/claude-calls"
+check "claude/install, example profile: no permission is loosened" lines_matching 0 'Permission' "$home/.claude/settings.json"
+
+echo '{"mcpServers": {"tasks": {"url": "https://tasks.example"}, "vikunja": {"transport": {"headers": ["a token"]}}}}' >"$userdata/settings.json"
+echo '[{"key": "ctrl+tab", "command": "mine"}]' >"$userdata/keybindings.json"
+check "t3/install: succeeds" run "$copy/t3/install" full
+check "t3/install: the machine's MCP servers are kept" json_is "$userdata/settings.json" mcpServers.tasks.url '"https://tasks.example"'
+check "t3/install: a server's token is kept" json_is "$userdata/settings.json" mcpServers.vikunja.transport.headers '["a token"]'
+check "t3/install: the profile's MCP servers are added" json_is "$userdata/settings.json" mcpServers.context7.transport '{"headers": [], "type": "http", "url": "https://mcp.context7.com/mcp"}'
+check "t3/install: the profile's providers are added, in this home" json_is "$userdata/settings.json" providerInstances.other.config.binaryPath "\"$home/.local/bin/other\""
+check "t3/install: the machine's shortcuts are kept" grep -q mine "$userdata/keybindings.json"
+running 0
+check "t3/install: refuses while T3 Code runs" refuses "$copy/t3/install" full
+
+git -C "$copy" init -q
+cp "$copy/t3/settings.json" "$tmp/t3-settings.json"
+check "t3/sync: succeeds" run "$copy/t3/sync" full
+check "t3/sync: right after an install nothing changes" same "$tmp/t3-settings.json" "$copy/t3/settings.json"
+python3 - "$userdata/settings.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+d = json.load(open(path))
+d["idleCompaction"] = "changed-here"
+d["mcpServers"]["tasks"]["headers"] = [{"name": "Authorization", "value": "SECRET-1"}]
+d["providerInstances"]["claudeAgent"] = {"driver": "claudeAgent"}
+d["providerInstances"]["claudeAgent"]["environment"] = [{"name": "TOKEN", "value": "SECRET-2"}]
+d["providerInstances"]["other"] = {"driver": "opencode", "config": {"binaryPath": "SECRET-3"}}
+json.dump(d, open(path, "w"))
+PY
+check "t3/sync: succeeds with secrets on the machine" run "$copy/t3/sync" full
+check "t3/sync: a changed setting is copied" json_is "$copy/t3/settings.json" idleCompaction '"changed-here"'
+check "t3/sync: a preference of the profile's own stays out" json_is "$copy/t3/client-settings.json" toolCallVisibility '"hideSuccessful"'
+check "t3/sync: names the keys it leaves out" lines_matching 1 'mcpServers' "$out"
+check "t3/sync: no secret reaches the repo" refuses grep -rq "SECRET-" "$copy/t3"
+
+running 1
+mkdir "$tmp/home-t3-work"
+check "t3/install, example profile: succeeds" run env HOME="$tmp/home-t3-work" "$copy/t3/install" example
+check "t3/install, example profile: no MCP server" lines_matching 0 'mcpServers' "$tmp/home-t3-work/.t3/userdata/settings.json"
+client="$tmp/home-t3-work/.t3/userdata/client-settings.json"
+check "t3/install, example profile: gets the shared preferences" json_is "$client" toolCallVisibility '"hideSuccessful"'
+check "t3/install: a profile's own preferences win" json_is "$userdata/client-settings.json" toolCallVisibility '"showAll"'
+check "t3/install: what was there first is kept" lines_matching 0 'context7' "$userdata/settings.json.before-agent-setup"
+echo '{"defaultModelSelection": {"instanceId": "opencode", "model": "mine"}, "providerInstances": {"opencode": {"driver": "opencode"}}}' >"$tmp/home-t3-work/.t3/userdata/settings.json"
+check "t3/install, no Claude: succeeds" run env HOME="$tmp/home-t3-work" "$copy/t3/install" example
+check "t3/install, no Claude: the default model is left alone" json_is "$tmp/home-t3-work/.t3/userdata/settings.json" defaultModelSelection.model '"mine"'
+check "t3/install, no Claude: no provider is added" json_is "$tmp/home-t3-work/.t3/userdata/settings.json" providerInstances '{"opencode": {"driver": "opencode"}}'
+check "t3: the shared settings name no assistant" refuses_plain grep -riE "claude|codex|opencode|gpt" "$copy/t3/settings.json" "$copy/t3/client-settings.json"
+
+# guardrails/install, and the hooks doing their job on a real repository.
+export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
+home="$tmp/home-guard"
+hooks="$home/.config/git/hooks"
+mkdir -p "$home"
+mkdir "$copy/private/profiles/fewer"
+echo "## Fewer" >"$copy/private/profiles/fewer/AGENTS.md"
+check "guardrails: a profile with fewer hooks installs" run "$copy/guardrails/install" fewer
+check "guardrails: there, commit-msg is only the repo's own" links_to "$hooks/commit-msg" chain
+check "guardrails: installs" run "$copy/guardrails/install" full
+check "guardrails: a hook the new profile adds takes chain's place" same "$copy/guardrails/git-hooks/commit-msg" "$hooks/commit-msg"
+check "guardrails: and chain is as it was" same "$copy/guardrails/git-hooks/chain" "$hooks/chain"
+if [[ $(uname) == Linux ]]; then
+  check "guardrails: old temp files get cleaned" same "$copy/guardrails/claude-tmp.conf" "$home/.config/user-tmpfiles.d/claude-tmp.conf"
+  check "guardrails: the cleanup is switched on" lines_matching 1 'enable --now systemd-tmpfiles-clean.timer' "$home/systemctl-calls"
+fi
+check "guardrails: a hook without a file of its own links to chain" links_to "$hooks/post-commit" chain
+git init -q --bare "$tmp/remote.git"
+work="$tmp/work"
+git init -q -b main "$work"
+git -C "$work" remote add origin "$tmp/remote.git"
+commit() { SKIP_GITLEAKS=1 git -C "$work" commit -q --allow-empty -m "$1"; }
+printf '#!/bin/sh\ntouch "%s/own-hook-ran"\n' "$tmp" >"$work/.git/hooks/post-commit"
+chmod +x "$work/.git/hooks/post-commit"
+check "guardrails: a plain commit goes through" run commit "one"
+check "guardrails: the repo's own hook still runs" test -f "$tmp/own-hook-ran"
+check "guardrails: a commit crediting an AI is refused" refuses commit "two
+
+Co-Authored-By: Claude <noreply@anthropic.com>"
+check "guardrails: a first push goes through" run git -C "$work" push -q origin main
+run git -C "$work" commit -q --amend --allow-empty -m "rewritten" --no-verify
+check "guardrails: a force push is refused" refuses git -C "$work" push -q --force origin main
+check "guardrails: ALLOW_FORCE_PUSH=1 lets it through" run env ALLOW_FORCE_PUSH=1 git -C "$work" push -q --force origin main
+if command -v gitleaks >/dev/null; then
+  printf 'aws_key = "AKIA%s"\n' "Z7Q3XWJ5RT2MNB6K" >"$work/config"
+  git -C "$work" add config
+  check "guardrails: a commit with a secret is refused" refuses git -C "$work" commit -q -m "key"
+  check "guardrails: and gitleaks is what refused it" grep -q '^gitleaks: a secret' "$out"
+else
+  echo "skip guardrails: a commit with a secret is refused (no gitleaks here)"
+fi
+# docker: a stand-in for the real one says what reached it, and answers `compose config`.
+mkdir -p "$tmp/real"
+cat >"$tmp/real/docker" <<'EOF'
+#!/bin/sh
+case "$*" in
+  *config) [ "$2" = -f ] && cat "$3" ;;
+  *) echo "real: $*" ;;
+esac
+EOF
+chmod +x "$tmp/real/docker"
+printf 'services:\n  a:\n    privileged: true\n' >"$tmp/privileged.yml"
+printf 'services:\n  a:\n    image: b\n' >"$tmp/plain.yml"
+guarded() { run env PATH="$home/.local/bin:$tmp/real:$PATH" "$@"; }
+stopped() { refuses env PATH="$home/.local/bin:$tmp/real:$PATH" "$@" && grep -q '^docker: refused' "$out" && ! grep -q '^real:' "$out"; }
+reached() { guarded "$@" && grep -q '^real:' "$out"; }
+check "docker: installs before the real one" guarded "$copy/guardrails/install" full
+check "docker: the guard is in ~/.local/bin" same "$copy/guardrails/docker" "$home/.local/bin/docker"
+check "docker: and it says it is in use" grep -q '^docker: privileged containers are refused' "$out"
+check "docker: run --privileged is refused" stopped docker run -d --name a --privileged b
+check "docker: with options before run too" stopped docker --context c container run --privileged=true b
+check "docker: create --privileged is refused" stopped docker create --privileged b
+check "docker: a Compose file that asks for it is refused" stopped docker compose -f "$tmp/privileged.yml" up -d
+check "docker: a plain Compose file goes through" reached docker compose -f "$tmp/plain.yml" up -d
+check "docker: that Compose file can still be stopped" reached docker compose -f "$tmp/privileged.yml" down
+check "docker: a plain run goes through, as it was" reached docker run --rm b sh -c "a  b"
+check "docker: its arguments are untouched" grep -qx 'real: run --rm b sh -c a  b' "$out"
+check "docker: --privileged=false goes through" reached docker run --privileged=false b
+check "docker: the word in another command goes through" reached docker exec a grep --privileged run
+check "docker: ALLOW_PRIVILEGED=1 lets it through" reached env ALLOW_PRIVILEGED=1 docker run --privileged b
+# private-terms: a listed repo's push is read, any other isn't.
+# shellcheck disable=SC2088 # the file holds the ~ as it is
+printf '# a note\nme/public %s Host-Q7-docs\n' '~/terms' >"$home/.config/git/public-repos"
+printf '# mine\nHost-Q7\n' >"$home/terms"
+git init -q --bare "$tmp/me/public.git"
+git -C "$work" remote add public "$tmp/me/public.git"
+git -C "$work" rm -q --cached config 2>/dev/null || true
+caught() { refuses "$@" && grep -q ": term [0-9]" "$out"; }  # refused for a term, not for an error
+push() { git -C "$work" push -q "$1" main; }
+add() { # FILE TEXT MESSAGE
+  mkdir -p "$(dirname "$work/$1")"
+  printf "$2" >"$work/$1"
+  git -C "$work" add "$1"
+  SKIP_GITLEAKS=1 git -C "$work" commit -q -m "$3"
+}
+undo() { git -C "$work" reset -q --hard HEAD~"$1"; }
+check "private-terms: a clean first push goes through" run push public
+run add notes 'at host-q7.lan\n' "notes"
+run add notes 'nothing\n' "take it out"
+check "private-terms: a term added in one commit and removed in the next is refused" caught push public
+check "private-terms: it says where" grep -q ' notes:1: term 2$' "$out"
+check "private-terms: and never the term" lines_matching 0 'ost-' "$out"
+check "private-terms: a repo that isn't listed isn't read" run push origin
+undo 2
+run add notes 'see host-q7-docs\n' "a word it may say"
+check "private-terms: a word the repo may say goes through" run push public
+run add notes 'host-q7-docs on host-q7\n' "both"
+check "private-terms: but not the term beside it" caught push public
+undo 1
+run add notes '++ on host-q7\n' "plus signs"
+check "private-terms: an added line that looks like a diff's header is read" caught push public
+undo 1
+run commit "Reach host-q7"
+check "private-terms: a term in a message is refused" caught push public
+undo 1
+run add host-q7/a 'x\n' "a path"
+check "private-terms: a term in a path is refused" caught push public
+undo 1
+run add picture 'a\0host-q7\n' "a binary"
+check "private-terms: a binary file isn't read" run push public
+run git -C "$work" tag -a v1 -m "from host-q7"
+check "private-terms: a term in a tag's message is refused" caught git -C "$work" push -q public v1
+run git -C "$work" checkout -q -b side
+run add side 'x\n' "side"
+run git -C "$work" checkout -q main
+run git -C "$work" merge -q --no-ff --no-commit side
+run add merged 'host-q7\n' "Merge side"
+check "private-terms: a term added in the merge itself is refused" caught push public
+undo 1
+run git -C "$work" tag -d v1
+run git -C "$work" tag -a inner -m "from host-q7"
+run git -C "$work" tag -a outer inner -m "clean"
+check "private-terms: a term in a tag inside a tag is refused" caught git -C "$work" push -q public outer
+for side in one two; do
+  run git -C "$work" checkout -q -b "$side" main
+  run add "$side" 'x\n' "$side"
+done
+run git -C "$work" checkout -q main
+run git -C "$work" merge -q --no-ff --no-commit one two
+run add merged 'host-q7\n' "Merge both"
+check "private-terms: a term added in a merge of three is refused" caught push public
+undo 1
+run add 'Host-Q7 b/file' 'host-q7\n' "a path like a diff's header"
+check "private-terms: a term in an odd path is refused" caught push public
+check "private-terms: and the path isn't shown" lines_matching 0 'ost-Q7 b' "$out"
+undo 1
+run add 'a"host-q7' 'x\n' "a quote"
+check "private-terms: a term in a quoted path is refused" caught push public
+undo 1
+run commit "$(printf 'ok\002\nhost-q7')"
+check "private-terms: a term after a control character is refused" caught push public
+run git -C "$work" replace HEAD "$(git -C "$work" commit-tree -p HEAD~1 -m clean "HEAD^{tree}")"
+check "private-terms: a replaced commit is read as it is sent" caught push public
+run git -C "$work" replace -d HEAD
+run git -C "$work" update-ref refs/remotes/public/old HEAD
+check "private-terms: an old idea of the remote hides nothing" caught push public
+run git -C "$work" update-ref -d refs/remotes/public/old
+undo 1
+printf 'caf\303\251-q7\n' >>"$home/terms"
+run git -C "$work" config i18n.logOutputEncoding latin1
+run commit "$(printf 'at caf\303\251-q7')"
+check "private-terms: a term with an accent is refused" caught push public
+undo 1
+run add notes 'already here\nhost-q7\n' "a term, pushed past the hook"
+run git -C "$work" push -q --no-verify public main
+run add notes 'already here, changed\nhost-q7\n' "beside it"
+check "private-terms: a line that is out already doesn't stop the next push" run push public
+check "private-terms: nor a push with nothing new" run push public
+check "private-terms: nor a new branch pushed by address" run git -C "$work" push -q "$tmp/me/public.git" main:again
+run git -C "$work" mv notes moved
+run git -C "$work" commit -q -m "rename"
+check "private-terms: nor a renamed file whose line is out" run push public
+printf 'already here, changed\r\nhost-q7\r\n' >"$work/moved"
+run git -C "$work" commit -qam "line endings"
+check "private-terms: nor other line endings" run push public
+run git -C "$work" checkout -q -b behind HEAD~2
+run git -C "$work" merge -q --no-ff -m "catch up" main
+check "private-terms: nor a merge that ends up like one side" run git -C "$work" push -q public behind
+run git -C "$work" checkout -q main
+run add bytes 'caf\303\251-q7 \377\n' "an odd byte"
+check "private-terms: one odd byte hides no accent" caught push public
+undo 1
+run git -C "$work" -c i18n.commitEncoding=ISO-8859-1 commit -q --allow-empty -m "$(printf 'caf\303\251-q7')"
+check "private-terms: nor does a wrong encoding" caught push public
+undo 1
+printf 'host\342\200\223q8\nSTRASSE-Q7\n' >>"$home/terms"
+run add bytes 'host\226q8\n' "Windows-1252"
+check "private-terms: a Windows text is read" caught push public
+undo 1
+run commit "$(printf 'Stra\303\237e-q7')"
+check "private-terms: a sharp s is two" caught push public
+check "private-terms: another way to write the address is the same repo" caught git -C "$work" push -q "$tmp/me//public.git/." main
+undo 1
+check "private-terms: a no-break space in a branch's name is fine" run git -C "$work" push -q public "main:refs/heads/a$(printf '\302\240')b"
+run git -C "$work" tag -a out -m "host-q7, pushed past the hook"
+run git -C "$work" push -q --no-verify public out
+check "private-terms: a tag that is out can get another name" run git -C "$work" push -q public refs/tags/out:refs/tags/out2
+run git -C "$work" tag -d out
+run git -C "$work" tag -a host-q7 -m clean
+check "private-terms: a tag's own name is read" caught git -C "$work" push -q public refs/tags/host-q7:refs/tags/v2
+run git -C "$work" tag -d host-q7
+# A merge of a signed tag keeps the tag, message and all, in the commit's headers.
+signed=$({ git -C "$work" cat-file commit HEAD | sed '/^$/,$d'
+  printf 'mergetag object %s\n type commit\n tag v9\n tagger t <t@example.com> 0 +0000\n \n from host-q7\n\nclean\n' "$(git -C "$work" rev-parse HEAD)"
+} | git -C "$work" hash-object -t commit -w --stdin)
+check "private-terms: the tag a merge keeps is read" caught git -C "$work" push -q public "$signed:refs/heads/signed"
+git clone -q "$tmp/me/public.git" "$tmp/other" 2>/dev/null
+run git -C "$tmp/other" checkout -q main
+run git -C "$tmp/other" commit -q --allow-empty -m "elsewhere"
+run git -C "$tmp/other" push -q --no-verify origin main
+run commit "host-q7"
+check "private-terms: behind the remote, it says to fetch first" caught git -C "$work" push -q public main:later
+check "private-terms: behind the remote, and how" grep -q 'git fetch first' "$out"
+undo 1
+mkdir -p "$home/host-q7"
+cp "$home/terms" "$home/host-q7/terms"
+cp "$home/.config/git/public-repos" "$tmp/list"
+echo 'me/public ~/host-q7/terms' >"$home/.config/git/public-repos"
+run commit "at host-q7"
+check "private-terms: a term in the terms file's own path is refused" caught git -C "$work" push -q public main:later
+check "private-terms: and isn't shown" lines_matching 0 'ost-' "$out"
+printf '\357\273\277host-q7\n' >"$home/host-q7/terms"
+check "private-terms: a byte-order mark hides no term" caught git -C "$work" push -q public main:later
+undo 1
+printf 'broken\n' >"$home/.config/git/public-repos"
+check "private-terms: a broken line doesn't stop other repos" run git -C "$work" push -q public main:later
+cp "$tmp/list" "$home/.config/git/public-repos"
+rm "$home/terms"
+run commit "clean"
+check "private-terms: a listed repo without its terms is refused" refuses push public
+rm "$home/.config/git/public-repos"
+echo "me/listed ~/terms" >"$full/public-repos"
+echo "# mine" >>"$hooks/pre-push"
+check "guardrails: a hook edited here: it says that pushes aren't checked" refuses "$copy/guardrails/install" full
+check "guardrails: the profile's public repos are installed" same "$full/public-repos" "$home/.config/git/public-repos"
+check "guardrails: --force, but git doesn't use these hooks: it says so" refuses env GIT_CONFIG_GLOBAL=/dev/null "$copy/guardrails/install" full --force
+echo "# mine" >>"$hooks/pre-push"
+check "guardrails: installed over an edited hook again" refuses "$copy/guardrails/install" full
+check "guardrails: a hook edited here is kept" grep -q '^# mine' "$hooks/pre-push"
+check "guardrails: --force replaces it" run "$copy/guardrails/install" full --force
+check "guardrails: --force: it is this repo's again" same "$copy/guardrails/git-hooks/pre-push" "$hooks/pre-push"
+home="$tmp/home-guard-work"
+mkdir -p "$home"
+rm "$copy/profiles/example/guardrails"
+check "guardrails, a profile that asks for none: installs" run "$copy/guardrails/install" example
+check "guardrails, a profile that asks for none: the force-push guard is there" same "$copy/guardrails/git-hooks/pre-push" "$home/.config/git/hooks/pre-push"
+check "guardrails, a profile that asks for none: commits aren't checked" links_to "$home/.config/git/hooks/commit-msg" chain
+
+# readme-video's plan: from a storyboard and a take's notes alone.
+film="$tmp/film"
+mkdir -p "$film/takes"
+printf '100 mark open\n103 click\n112 mark shut\n' >"$film/takes/tour.times"
+cat >"$film/tour.toml" <<'EOF'
+name = "example"
+logo = "icon.svg"
+material = "unused"
+wall = "wall.webp"
+slow = 6
+[pane]
+left = [5, 53, 735, 1382]
+[[section]]
+title = "One thing"
+line = "What it does."
+shots = [{ pane = "left", take = "tour", mark = "open", from = 0, until = "shut", to = 1, pace = 1.5 }]
+EOF
+check "readme-video: plans a storyboard" run env MATERIAL="$film" python3 "$copy/extras/readme-video/film.py" plan "$film/tour.toml"
+check "readme-video: with the shot's length" grep -q "2\.0" "$out"
+
+# coordinate's watcher: only a thread this one launched, and only if its latest run is the one that failed.
+t3="$tmp/t3"
+mkdir -p "$t3/userdata"
+python3 - "$t3/userdata/statev2.sqlite" <<'PY'
+import json, sqlite3, sys
+db = sqlite3.connect(sys.argv[1])
+db.execute("create table orchestration_v2_projection_threads (thread_id, title, payload_json)")
+db.execute("create table orchestration_v2_projection_runs (thread_id, ordinal, status, completed_at, payload_json)")
+for thread, parent, runs in [
+    ("mine", "me", ["completed", "failed"]),
+    ("resumed", "me", ["failed", "running"]),
+    ("other", "someone", ["failed"]),
+]:
+    payload = {"launchedFrom": {"threadId": parent}, "limitRecovery": {"resetAt": "13:00"}}
+    db.execute("insert into orchestration_v2_projection_threads values (?, ?, ?)", (thread, f"Title {thread}", json.dumps(payload)))
+    for ordinal, status in enumerate(runs, 1):
+        db.execute("insert into orchestration_v2_projection_runs values (?, ?, ?, '2026-01-02', '{}')", (thread, ordinal, status))
+db.commit()
+PY
+watch="$copy/skills/coordinate/watch-stopped.py"
+check "coordinate: the watcher ends when a thread stops" run env WATCH_EVERY=0 T3CODE_HOME="$t3" T3CODE_THREAD_ID=me python3 "$watch" 2026-01-01
+check "coordinate: it says which, and that it's the quota" grep -q 'out of quota until 13:00: "Title mine"' "$out"
+check "coordinate: not one that went on, nor another coordinator's" lines_matching 1 '^Stopped' "$out"
+echo "not a database" >"$t3/userdata/statev2.sqlite"
+check "coordinate: a database it can't read ends the watch" refuses env WATCH_EVERY=0 T3CODE_HOME="$t3" T3CODE_THREAD_ID=me python3 "$watch"
+
+exit "$failed"

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# Install what Claude Code needs beyond the rules, skills and settings.json that
+# ../install.sh puts in place, for every Claude Code account on this machine (~/.claude, and each
+# ~/.claude-<name> holding a .claude.json), on Linux or macOS:
+# - the plugins the profile's claude-plugins lists, a "marketplace plugin@marketplace" on each line
+# - the profile's rules/ (pstack's model choices, say), unless the account's rules folder is a link
+# - the profile's claude-settings.json, if there is one, merged over the machine's settings
+# Requires jq. Safe to run again.
+#
+#   claude/install PROFILE
+set -euo pipefail
+
+HERE="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=lib.sh
+. "$HERE/../lib.sh"
+profile="${1:-}"
+here="$(profile_dir "$profile")" || { echo "usage: $0 PROFILE" >&2; exit 1; }
+extra="$here/claude-settings.json"
+
+plugins=()
+if [[ -f $here/claude-plugins ]]; then
+  while IFS= read -r line; do [[ $line == *@* ]] && plugins+=("$line"); done < <(sed 's/#.*//' "$here/claude-plugins")
+fi
+
+[[ -n $(claude_accounts) ]] || echo "Claude Code isn't on this machine: nothing to do."
+while IFS= read -r account <&3; do
+  name="~${account#"$HOME"}"
+  if [[ -d $here/rules && ! -L $account/rules ]]; then
+    mkdir -p "$account/rules"
+    install -m644 "$here"/rules/*.md "$account/rules/"
+  fi
+  if ! command -v claude >/dev/null; then
+    echo "$name: claude isn't installed yet; run this again once it is."
+    continue
+  fi
+  # ~/.claude is the default account: naming it would move where Claude Code keeps .claude.json.
+  run=(env -u CLAUDE_CONFIG_DIR claude)
+  [[ $account == "$HOME/.claude" ]] || run=(env CLAUDE_CONFIG_DIR="$account" claude)
+  for plugin in ${plugins[@]+"${plugins[@]}"}; do
+    "${run[@]}" plugin marketplace add "${plugin% *}" >/dev/null 2>&1 || true  # already added
+    "${run[@]}" plugin install "${plugin#* }" --scope user
+  done
+  if [[ -f $extra ]]; then  # after the plugins: installing one switches it on
+    settings="$account/settings.json"
+    [[ -s $settings ]] || echo '{}' >"$settings"
+    merged="$(jq -s '.[0] * .[1]' "$settings" "$extra")"
+    printf '%s\n' "$merged" >"$settings"
+  fi
+  echo "$name: done"
+done 3< <(claude_accounts)

@@ -1,0 +1,30 @@
+#!/bin/sh
+# pre-push for me and every assistant on the machine: refuses a push that would rewrite a branch's
+# history on the remote (git push --force, -f, --force-with-lease, +ref), since commits there would
+# be lost. Pushing a new branch or deleting one goes through. ALLOW_FORCE_PUSH=1 lets one push
+# through on purpose.
+# Then private-terms, beside this file, reads what the push would publish if the repo is a public one.
+# It is core.hooksPath's pre-push, which hides .git/hooks, so it runs the
+# repo's own pre-push afterwards, as chain does for the other hook names.
+input=$(cat)
+if [ "${ALLOW_FORCE_PUSH:-}" != 1 ]; then
+  printf '%s\n' "$input" | while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -n "$local_ref" ] || continue
+    case $local_sha in *[!0]*) ;; *) continue ;; esac   # deleting a branch
+    case $remote_sha in *[!0]*) ;; *) continue ;; esac  # a new branch
+    if ! git merge-base --is-ancestor "$remote_sha" "$local_sha" 2>/dev/null; then
+      echo "pre-push: refused. Pushing $local_ref to $remote_ref on $1 would drop commits the remote has" >&2
+      echo "  (a force push, or the remote moved: git fetch, then rebase or merge). To force it on purpose:" >&2
+      echo "  ALLOW_FORCE_PUSH=1 git push ..." >&2
+      exit 1
+    fi
+  done || exit 1
+fi
+if [ -f "$(dirname "$0")/../public-repos" ]; then
+  printf '%s\n' "$input" | "$(dirname "$0")/private-terms" "$2" || exit 1
+fi
+own="$(git rev-parse --path-format=absolute --git-common-dir)/hooks/pre-push"
+if [ -x "$own" ]; then
+  printf '%s\n' "$input" | "$own" "$@" || exit $?
+fi
+exit 0
