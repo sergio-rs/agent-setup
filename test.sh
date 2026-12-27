@@ -38,6 +38,7 @@ check() {
   shift
   if "$@"; then echo "ok   $msg"; else echo "FAIL $msg"; failed=1; fi
 }
+within() { perl -e 'alarm shift; exec @ARGV' "$@"; }  # seconds, command: macOS has no timeout
 install() { HOME=$1 "$copy/install.sh" full >"$out" 2>&1 || { cat "$out"; return 1; }; }
 links_to() { [[ -L $1 && $(readlink "$1") == "$2" ]]; }
 absent() { [[ ! -e $1 && ! -L $1 ]]; }
@@ -585,7 +586,7 @@ check "heavy-job: first come, first served" [ "$(tr '\n' ' ' <"$tmp/order")" = "
 
 job --beside sh -c 'touch "$0"; until [ -e "$1" ]; do sleep 0.1; done' "$tmp/one" "$tmp/one-end" &
 until_file "$tmp/one"
-check "heavy-job: --beside runs next to another" timeout 20 env HEAVY_JOB_IDLE=600 python3 "$queue" --free 0 --beside true
+check "heavy-job: --beside runs next to another" within 20 env HEAVY_JOB_IDLE=600 python3 "$queue" --free 0 --beside true
 touch "$tmp/one-end"
 wait $!
 
@@ -598,7 +599,7 @@ if [[ $(uname) == Linux ]]; then
   T3CODE_THREAD_ID=its-thread python3 "$queue" --free 0 sh -c 'touch "$0"; exec sleep 4712' "$tmp/idle" 2>/dev/null &
   idle=$!
   until_file "$tmp/idle"
-  check "heavy-job: behind one that does nothing, it gives up" exits 75 timeout 20 python3 "$queue" --free 0 true
+  check "heavy-job: behind one that does nothing, it gives up" exits 75 within 20 python3 "$queue" --free 0 true
   check "heavy-job: and says whose it is" grep -q 'in front has done nothing.*' "$out"
   check "heavy-job: with its thread" grep -q 'T3 thread its-thread' "$out"
   kill -KILL "$idle"
@@ -610,8 +611,8 @@ if [[ $(uname) == Linux ]]; then
   until_file "$tmp/loose"
   kill -KILL "$loose"
   wait "$loose" 2>/dev/null || true
-  check "heavy-job: what outlives a killed one keeps the turn" exits 75 timeout 20 python3 "$queue" --free 0 true
-  check "heavy-job: a mark of a job that ended doesn't skip the queue" exits 75 timeout 20 env HEAVY_JOB="$loose" python3 "$queue" --free 0 true
+  check "heavy-job: what outlives a killed one keeps the turn" exits 75 within 20 python3 "$queue" --free 0 true
+  check "heavy-job: a mark of a job that ended doesn't skip the queue" exits 75 within 20 env HEAVY_JOB="$loose" python3 "$queue" --free 0 true
   pkill -f "sleep 4714"
   check "heavy-job: with no memory it doesn't start" exits 75 python3 "$queue" --free 9999 touch "$tmp/never"
   check "heavy-job: nothing was run" absent "$tmp/never"
@@ -619,7 +620,7 @@ if [[ $(uname) == Linux ]]; then
   (exec 8>>"$HEAVY_JOB_DIR/heavy-job.gate" 7>>"$HEAVY_JOB_DIR/heavy-job.lock"; flock 8; flock 7; exec 8>&-; touch "$tmp/theirs"; exec sleep 4713) &
   theirs=$!
   until_file "$tmp/theirs"
-  check "heavy-job: it waits for another project's own script, and sees it idle" exits 75 timeout 20 python3 "$queue" --free 0 true
+  check "heavy-job: it waits for another project's own script, and sees it idle" exits 75 within 20 python3 "$queue" --free 0 true
   kill "$theirs"
 fi
 
