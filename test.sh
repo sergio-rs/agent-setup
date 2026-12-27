@@ -22,7 +22,7 @@ printf '\n## Everywhere of mine\n' >"$copy/private/RULES.md"
 printf '\n%s\n## Memory and to-do lists\n%s\n' '<!-- homeserver agents: kept up to date by ./homeserver agents connect -->' '<!-- /homeserver agents -->' >"$full/AGENTS.md"
 printf -- '---\nname: local-skill\n---\n' >"$full/skills/local-skill/SKILL.md"
 echo "models" >"$full/rules/pstack-models.md"
-printf 'commit-msg\npre-commit\ntemp-files\n' >"$full/guardrails"
+printf 'commit-msg\npre-commit\ntemp-files\nheavy-job\n' >"$full/guardrails"
 printf 'cursor/plugins pstack@cursor-plugins\n# a note\nemilkowalski/skills emil@emilkowalski\n' >"$full/claude-plugins"
 echo '{"skipDangerousModePermissionPrompt": true, "enabledPlugins": {"emil@emilkowalski": false}, "env": {"CLAUDE_CODE_TMPDIR": "/var/tmp"}}' >"$full/claude-settings.json"
 echo '{"toolCallVisibility": "showAll"}' >"$full/t3-client-settings.json"
@@ -324,6 +324,7 @@ stopped() { refuses env PATH="$home/.local/bin:$tmp/real:$PATH" "$@" && grep -q 
 reached() { guarded "$@" && grep -q '^real:' "$out"; }
 check "docker: installs before the real one" guarded "$copy/guardrails/install" full
 check "docker: the guard is in ~/.local/bin" same "$copy/guardrails/docker" "$home/.local/bin/docker"
+check "heavy-job: installed when the profile asks" same "$copy/guardrails/heavy-job" "$home/.local/bin/heavy-job"
 check "docker: and it says it is in use" grep -q '^docker: privileged containers are refused' "$out"
 check "docker: run --privileged is refused" stopped docker run -d --name a --privileged b
 check "docker: with options before run too" stopped docker --context c container run --privileged=true b
@@ -549,5 +550,67 @@ check "coordinate: it says which, and that it's the quota" grep -q 'out of quota
 check "coordinate: not one that went on, nor another coordinator's" lines_matching 1 '^Stopped' "$out"
 echo "not a database" >"$t3/userdata/statev2.sqlite"
 check "coordinate: a database it can't read ends the watch" refuses env WATCH_EVERY=0 T3CODE_HOME="$t3" T3CODE_THREAD_ID=me python3 "$watch"
+
+# heavy-job: its queue in a folder of its own, and seconds where it waits minutes.
+queue="$copy/guardrails/heavy-job"
+export HEAVY_JOB_DIR="$tmp/queue" HEAVY_JOB_IDLE=2
+unset HEAVY_JOB
+mkdir -p "$HEAVY_JOB_DIR"
+job() { python3 "$queue" --free 0 "$@"; }
+until_file() { for _ in $(seq 100); do [[ -e $1 ]] && return; sleep 0.1; done; return 1; }
+exits() { local want=$1 got=0; shift; "$@" >"$out" 2>&1 || got=$?; [[ $got == "$want" ]]; }
+check "heavy-job: the command's exit code comes back" exits 3 job sh -c "exit 3"
+check "heavy-job: one that isn't there" exits 127 job no-such-command
+check "heavy-job: a job started by a job doesn't wait for itself" exits 0 job python3 "$queue" true
+check "heavy-job: too long, and it is stopped" exits 124 job --max 1s sleep 30
+check "heavy-job: the turn is free again" exits 0 job true
+
+busy='touch "$0"; while [ ! -e "$1" ]; do :; done'
+job sh -c "$busy" "$tmp/first" "$tmp/end" &
+first=$!
+until_file "$tmp/first"
+job sh -c 'echo second >>"$0"' "$tmp/order" >/dev/null 2>&1 &
+second=$!
+sleep 1
+job sh -c 'echo third >>"$0"' "$tmp/order" >"$tmp/third" 2>&1 &
+third=$!
+sleep 3
+check "heavy-job: those behind a job at work wait, past the time for an idle one" absent "$tmp/order"
+[[ $(uname) != Linux ]] || check "heavy-job: --status shows one running and two waiting" \
+  bash -c "python3 '$queue' --status | tee '$out' | grep -q '^Running: 1' && grep -q '^Waiting, oldest first: 2' '$out'"
+touch "$tmp/end"
+wait "$first" "$second" "$third" || true
+check "heavy-job: first come, first served" [ "$(tr '\n' ' ' <"$tmp/order")" = "second third " ]
+
+job --beside sh -c 'touch "$0"; sleep 2' "$tmp/one" &
+until_file "$tmp/one"
+check "heavy-job: --beside runs next to another" timeout 1.5 env HEAVY_JOB_IDLE=60 python3 "$queue" --free 0 --beside true
+wait $!
+
+if [[ $(uname) == Linux ]]; then
+  gone() { ! pgrep -f "sleep $1" >/dev/null; }
+  job sh -c 'setsid sleep 4711 & exit 0' >"$out" 2>&1
+  check "heavy-job: what a job leaves running is stopped" gone 4711
+  check "heavy-job: and it says so" grep -q 'what it left running was stopped' "$out"
+
+  T3CODE_THREAD_ID=its-thread python3 "$queue" --free 0 sh -c 'touch "$0"; exec sleep 4712' "$tmp/idle" 2>/dev/null &
+  idle=$!
+  until_file "$tmp/idle"
+  check "heavy-job: behind one that does nothing, it gives up" exits 75 timeout 20 python3 "$queue" --free 0 true
+  check "heavy-job: and says whose it is" grep -q 'in front has done nothing.*' "$out"
+  check "heavy-job: with its thread" grep -q 'T3 thread its-thread' "$out"
+  kill -KILL "$idle"
+  wait "$idle" 2>/dev/null || true
+  check "heavy-job: one that is killed takes its command with it" gone 4712
+  check "heavy-job: and its turn is free" exits 0 job true
+  check "heavy-job: with no memory it doesn't start" exits 75 python3 "$queue" --free 9999 touch "$tmp/never"
+  check "heavy-job: nothing was run" absent "$tmp/never"
+  # A script of another project that locks the same two files by itself.
+  (exec 8>>"$HEAVY_JOB_DIR/heavy-job.gate" 7>>"$HEAVY_JOB_DIR/heavy-job.lock"; flock 8; flock 7; exec 8>&-; touch "$tmp/theirs"; exec sleep 4713) &
+  theirs=$!
+  until_file "$tmp/theirs"
+  check "heavy-job: it waits for another project's own script, and sees it idle" exits 75 timeout 20 python3 "$queue" --free 0 true
+  kill "$theirs"
+fi
 
 exit "$failed"
