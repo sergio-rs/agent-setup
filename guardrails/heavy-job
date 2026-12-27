@@ -8,9 +8,10 @@ Turns go first come, first served. A job has the machine to itself; --beside let
 It starts with --free GB of memory available, and ends in one of these ways, each of which gives the turn up:
   - the command ends: whatever it left running (a server, a virtual machine) is stopped too
   - it takes longer than --max: it is stopped, exit 124
-  - it dies, or this script does
+  - it dies, or this script does; what then still runs keeps the turn until it ends
 Exit 75 means it never started and nothing was done: the job in front has done nothing for ten minutes, or no memory came
-free in that time. The message says who to tell; then start it again. Only one of those that wait gets it at a time.
+free in that time. The message says who to tell; then start it again. One of those that wait gets it, and the next only if
+ten more minutes pass like that. "Nothing" is under a quarter of a core and no use of an NVIDIA card.
 
 The queue is two files in /tmp that any other script can lock too (flock): heavy-job.gate, exclusively, then heavy-job.lock,
 shared (--beside) or exclusively; let go of the gate once you have both. Don't start such a script with heavy-job: it
@@ -248,7 +249,15 @@ def group(child):
         return []
 
 
-def run(command, limit):
+def inside_a_job():
+    """Whether a job that has its turn started this one"""
+    outer = os.environ.get("HEAVY_JOB", "")
+    if not outer.isdigit() or not PROC:
+        return bool(outer)
+    return os.getpid() in family(int(outer), processes())
+
+
+def run(command, limit, lock=None):
     libc = ctypes.CDLL(None) if PROC else None
     if PROC:
         libc.prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER: a child that detaches itself stays under this script
@@ -270,7 +279,8 @@ def run(command, limit):
     for one in signal.SIGTERM, signal.SIGINT, signal.SIGHUP:
         signal.signal(one, ended)
     try:
-        child = subprocess.Popen(command, env={**os.environ, "HEAVY_JOB": str(me)}, preexec_fn=in_child)
+        child = subprocess.Popen(command, env={**os.environ, "HEAVY_JOB": str(me)}, preexec_fn=in_child,
+                                 pass_fds=[lock.fileno()] if lock else [])  # so the turn lasts as long as anything of the job
     except OSError as error:
         say(f"can't run {command[0]}: {error.strerror}")
         return 127
@@ -299,7 +309,7 @@ def status():
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--beside", action="store_true", help="may run next to other --beside jobs")
-    parser.add_argument("--max", type=seconds, default=45 * 60, help="stop it after this long: 90s, 45m, 2h (45m)")
+    parser.add_argument("--max", type=seconds, help="stop it after this long: 90s, 45m, 2h (45m)")
     parser.add_argument("--free", type=float, default=6, help="GB of memory available before it starts (6)")
     parser.add_argument("--status", action="store_true", help="who runs and who waits")
     parser.add_argument("command", nargs=argparse.REMAINDER)
@@ -309,12 +319,12 @@ def main():
     command = a.command[1:] if a.command[:1] == ["--"] else a.command
     if not command:
         parser.error("no command")
-    if os.environ.get("HEAVY_JOB"):  # started by a job that has its turn
-        os.execvp(command[0], command)
+    if inside_a_job():  # it has the turn already; without a --max of its own, the outer one's counts
+        return run(command, a.max)
     gate, lock = wait_for_turn(a.beside)
     wait_for_memory(a.free)
     gate.close()
-    return run(command, a.max)
+    return run(command, a.max or 45 * 60, lock)
 
 
 if __name__ == "__main__":

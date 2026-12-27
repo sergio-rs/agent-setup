@@ -562,6 +562,7 @@ exits() { local want=$1 got=0; shift; "$@" >"$out" 2>&1 || got=$?; [[ $got == "$
 check "heavy-job: the command's exit code comes back" exits 3 job sh -c "exit 3"
 check "heavy-job: one that isn't there" exits 127 job no-such-command
 check "heavy-job: a job started by a job doesn't wait for itself" exits 0 job python3 "$queue" true
+check "heavy-job: but its own time limit counts" exits 124 job python3 "$queue" --max 1s sleep 30
 check "heavy-job: too long, and it is stopped" exits 124 job --max 1s sleep 30
 check "heavy-job: the turn is free again" exits 0 job true
 
@@ -582,9 +583,10 @@ touch "$tmp/end"
 wait "$first" "$second" "$third" || true
 check "heavy-job: first come, first served" [ "$(tr '\n' ' ' <"$tmp/order")" = "second third " ]
 
-job --beside sh -c 'touch "$0"; sleep 2' "$tmp/one" &
+job --beside sh -c 'touch "$0"; until [ -e "$1" ]; do sleep 0.1; done' "$tmp/one" "$tmp/one-end" &
 until_file "$tmp/one"
-check "heavy-job: --beside runs next to another" timeout 1.5 env HEAVY_JOB_IDLE=60 python3 "$queue" --free 0 --beside true
+check "heavy-job: --beside runs next to another" timeout 20 env HEAVY_JOB_IDLE=600 python3 "$queue" --free 0 --beside true
+touch "$tmp/one-end"
 wait $!
 
 if [[ $(uname) == Linux ]]; then
@@ -603,6 +605,14 @@ if [[ $(uname) == Linux ]]; then
   wait "$idle" 2>/dev/null || true
   check "heavy-job: one that is killed takes its command with it" gone 4712
   check "heavy-job: and its turn is free" exits 0 job true
+  python3 "$queue" --free 0 sh -c 'setsid sleep 4714 & touch "$0"; wait' "$tmp/loose" &
+  loose=$!
+  until_file "$tmp/loose"
+  kill -KILL "$loose"
+  wait "$loose" 2>/dev/null || true
+  check "heavy-job: what outlives a killed one keeps the turn" exits 75 timeout 20 python3 "$queue" --free 0 true
+  check "heavy-job: a mark of a job that ended doesn't skip the queue" exits 75 timeout 20 env HEAVY_JOB="$loose" python3 "$queue" --free 0 true
+  pkill -f "sleep 4714"
   check "heavy-job: with no memory it doesn't start" exits 75 python3 "$queue" --free 9999 touch "$tmp/never"
   check "heavy-job: nothing was run" absent "$tmp/never"
   # A script of another project that locks the same two files by itself.
