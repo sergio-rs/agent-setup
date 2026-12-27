@@ -90,6 +90,7 @@ these.
 | A commit that credits an AI | `commit-msg` | Leave it out of the profile |
 | A privileged container, which can take the machine's screen | `docker`, a script before the real one | `ALLOW_PRIVILEGED=1` |
 | Agents that eat all the memory (Linux) | A cap of 20 GB for all of T3 Code's together | Change `guardrails/t3-memory.conf` |
+| Two heavy jobs at once, and one that never ends | [`heavy-job`](guardrails/heavy-job)` COMMAND`: they take turns, and one that lasts over 45 minutes is stopped | `--beside`, or a longer `--max` |
 | Old temp files that fill the disk (Linux) | Claude Code's go a week after their last use | Leave it out of the profile |
 
 <details>
@@ -108,7 +109,7 @@ these.
 |---|---|---|
 | `RULES.md` | The rules every agent gets, whatever its provider | `install.sh` |
 | `skills/` | The three skills above | `install.sh` |
-| `guardrails/` | Git hooks, a stop to privileged containers, a memory cap for the agents and a cleanup of their temp files | `guardrails/install` |
+| `guardrails/` | Git hooks, a stop to privileged containers, a queue for heavy jobs, a memory cap for the agents and a cleanup of their temp files | `guardrails/install` |
 | `claude/` | What only Claude Code has: its attribution setting, and the plugins a profile asks for | `install.sh`, `claude/install` |
 | `t3/` | T3 Code, which runs any of them: settings and a theme | `t3/install` |
 | `lib.sh` | What the installers share | each of them |
@@ -138,7 +139,7 @@ A profile is a folder with any of these; only `AGENTS.md` is required:
 | `AGENTS.md` | Rules added after the shared ones |
 | `skills/` | Skills only for these machines |
 | `rules/` | Claude Code rules, such as which model does what |
-| `guardrails` | The optional ones, one a line: `commit-msg`, `pre-commit`, `temp-files` |
+| `guardrails` | The optional ones, one a line: `commit-msg`, `pre-commit`, `temp-files`, `heavy-job` |
 | `public-repos` | The repos whose pushes are checked for private terms, one a line: `owner/name ~/.config/my-terms`, then any words it may say though a term is in them |
 | `claude-plugins`, `claude-settings.json` | Claude Code's plugins, and settings merged over the machine's |
 | `t3-settings.json`, `t3-client-settings.json` | T3 Code's providers, MCP servers and preferences |

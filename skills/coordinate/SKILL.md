@@ -53,8 +53,8 @@ counting other coordinators' threads:
   and that has no uncommitted changes, remove it first; leave any other alone.
 - **To start a heavy job:** no other one running, and 6 GB available at that moment, not when the
   thread began. If the repo's own commands wait for their turn, the brief says nothing about waiting,
-  only to run them in the background; if they don't, put this rule in the brief of any thread that may
-  run one. Never have a thread write its own waiting script: they all start together.
+  only to run them in the background; if they don't, it says to start them with `heavy-job`, if the
+  machine has it (`heavy-job --help`), or it repeats this rule. Never have a thread write its own waiting script: they all start together.
 
 The user's memory or rules may set other limits, such as a machine where agents have a memory cap.
 

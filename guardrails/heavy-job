@@ -1,0 +1,331 @@
+#!/usr/bin/env python3
+"""Run a heavy command when its turn comes: one queue for the whole machine, whatever the project.
+
+  heavy-job [--beside] [--max 45m] [--free 6] COMMAND [ARGUMENT...]
+  heavy-job --status      who runs and who waits
+
+Turns go first come, first served. A job has the machine to itself; --beside lets it run next to other --beside jobs.
+It starts with --free GB of memory available, and ends in one of these ways, each of which gives the turn up:
+  - the command ends: whatever it left running (a server, a virtual machine) is stopped too
+  - it takes longer than --max: it is stopped, exit 124
+  - it dies, or this script does; what then still runs keeps the turn until it ends
+Exit 75 means it never started and nothing was done: the job in front has done nothing for ten minutes, or no memory came
+free in that time. The message says who to tell; then start it again. One of those that wait gets it, and the next only if
+ten more minutes pass like that. "Nothing" is under a quarter of a core and no use of an NVIDIA card.
+
+The queue is two files in /tmp that any other script can lock too (flock): heavy-job.gate, exclusively, then heavy-job.lock,
+shared (--beside) or exclusively; let go of the gate once you have both. Don't start such a script with heavy-job: it
+would wait for itself. What systemd or docker starts for a command isn't
+its child, so it isn't stopped with it. Without /proc (macOS) there is a queue and a time limit, but no look at who is idle.
+"""
+import argparse
+import ctypes
+import fcntl
+import os
+from pathlib import Path
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+
+FOLDER = Path(os.environ.get("HEAVY_JOB_DIR", "/tmp"))
+IDLE = float(os.environ.get("HEAVY_JOB_IDLE", 600))  # seconds; the tests shorten it
+LOOK = min(30, IDLE / 5)
+BUSY = .25  # of one core: a virtual machine with nothing to do takes .12
+PROC = Path("/proc/self/fdinfo").exists()
+TICK = os.sysconf("SC_CLK_TCK")
+NOT_STARTED, TOO_LONG = 75, 124
+
+
+def say(text):
+    print(f"heavy-job: {text}", file=sys.stderr, flush=True)
+
+
+def seconds(text):
+    match = re.fullmatch(r"(\d+)([smh]?)", text)
+    if not match or not int(match[1]):
+        raise argparse.ArgumentTypeError(f"{text!r} isn't a time such as 90s, 45m or 2h")
+    return int(match[1]) * {"s": 1, "m": 60, "h": 3600, "": 60}[match[2]]
+
+
+def queue_file(name):
+    path = FOLDER / f"heavy-job.{name}"
+    try:
+        return open(path, "r+")
+    except FileNotFoundError:
+        return open(path, "a", opener=lambda p, flags: os.open(p, flags, 0o666))
+
+
+# Who is who, read from /proc
+
+def processes():
+    """{pid: (parent, CPU seconds, its ended children's included)}"""
+    found = {}
+    for path in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            field = path.read_text().rpartition(")")[2].split()
+        except OSError:
+            continue
+        found[int(path.parent.name)] = int(field[1]), sum(map(int, field[11:15])) / TICK
+    return found
+
+
+def family(pid, known):
+    """pid and everything under it"""
+    children = {}
+    for child, (parent, _) in known.items():
+        children.setdefault(parent, []).append(child)
+    tree = [pid]
+    for one in tree:
+        tree += children.get(one, [])
+    return tree
+
+
+def users(name):
+    """{pid: whether it has the lock}, for each process with that queue file open"""
+    path, found = str(FOLDER / f"heavy-job.{name}"), {}
+    for fd in Path("/proc").glob("[0-9]*/fd/*"):
+        try:
+            if os.readlink(fd) == path:
+                pid = int(fd.parts[2])
+                has = "lock:" in Path(f"/proc/{pid}/fdinfo/{fd.name}").read_text()
+                found[pid] = found.get(pid, False) or has
+        except OSError:
+            continue
+    return found
+
+
+def holders():
+    """Those whose turn it is. A child that inherited the lock counts as its parent."""
+    having = [pid for pid, has in users("lock").items() if has]
+    known = processes()
+    return [pid for pid in having if known.get(pid, (0, 0))[0] not in having]
+
+
+def about(pid):
+    def read(name):
+        try:
+            return Path(f"/proc/{pid}/{name}").read_bytes().split(b"\0")
+        except OSError:
+            return []
+    try:
+        folder, age = os.readlink(f"/proc/{pid}/cwd"), time.time() - os.stat(f"/proc/{pid}").st_mtime
+    except OSError:
+        return f"process {pid}, which has just ended"
+    thread = next((v[17:].decode() for v in read("environ") if v.startswith(b"T3CODE_THREAD_ID=")), "")
+    command = b" ".join(read("cmdline")).decode(errors="replace").strip()
+    return f"process {pid}, {age / 60:.0f} min old, in {folder}{', T3 thread ' + thread if thread else ''}: {command[:120]}"
+
+
+def graphics():
+    """{pid: percent of the graphics card}, on NVIDIA"""
+    try:
+        lines = subprocess.run(["nvidia-smi", "pmon", "-c", "1", "-s", "u"], capture_output=True, text=True, timeout=10).stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return {}
+    rows = [line.split() for line in lines.splitlines() if not line.startswith("#")]
+    return {int(r[1]): int(r[3]) for r in rows if len(r) > 3 and r[1].isdigit() and r[3].isdigit()}
+
+
+class Watch:
+    """Says when a job that has its turn has done nothing for IDLE seconds. One waiting job watches at a time."""
+
+    def __init__(self):
+        self.file, self.mine = queue_file("watch"), False
+        self.seen, self.since, self.at = {}, {}, 0
+
+    def idle(self):
+        if not PROC or time.monotonic() - self.at < LOOK:
+            return None
+        if not self.mine:
+            try:
+                fcntl.flock(self.file, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.mine = True
+            except BlockingIOError:
+                return None
+        now, known = time.monotonic(), processes()
+        gone, self.at = now - self.at, now
+        card, idle = graphics(), None
+        before, self.seen = self.seen, {}
+        for pid in holders():
+            tree = family(pid, known)
+            self.seen[pid] = {one: known[one][1] for one in tree if one in known}
+            used = sum(max(0, cpu - before[pid].get(one, 0)) for one, cpu in self.seen[pid].items()) if pid in before else None
+            if used is None or used / gone >= BUSY or sum(card.get(one, 0) for one in tree) >= 10:
+                self.since[pid] = now
+            elif now - self.since[pid] >= IDLE:
+                idle = pid
+        return idle
+
+
+def wait_for_turn(beside):
+    gate, lock = queue_file("gate"), queue_file("lock")
+    turn = threading.Event()
+
+    def take():  # In a thread: a blocked flock keeps its place in the line, and this one can look around meanwhile
+        fcntl.flock(gate, fcntl.LOCK_EX)
+        fcntl.flock(lock, fcntl.LOCK_SH if beside else fcntl.LOCK_EX)
+        turn.set()
+
+    threading.Thread(target=take, daemon=True).start()
+    if turn.wait(.3):
+        return gate, lock
+    front = [about(pid) for pid in holders()] if PROC else []
+    say("waiting for its turn" + "".join(f"\n  in front, {one}" for one in front))
+    watch = Watch()
+    while not turn.wait(min(LOOK, 5)):
+        idle = watch.idle()
+        if idle:
+            say(f"not started. The queue is stuck: the job in front has done nothing for {IDLE / 60:.0f} minutes.\n  {about(idle)}\n"
+                "Tell its thread, or its project's coordinator, to end it; it isn't yours to kill. Then start this again.")
+            sys.stderr.flush()
+            os._exit(NOT_STARTED)  # the thread is still in its flock
+    watch.file.close()
+    return gate, lock
+
+
+def free():
+    """GB of memory available"""
+    try:
+        return int(re.search(r"MemAvailable:\s+(\d+)", Path("/proc/meminfo").read_text())[1]) / 2 ** 20
+    except OSError:
+        return float("inf")
+
+
+def wait_for_memory(need):
+    end = time.monotonic() + IDLE
+    if free() < need:
+        say(f"waiting for {need:g} GB of memory ({free():.1f} now)")
+    while free() < need:
+        if time.monotonic() > end:
+            say(f"not started. After {IDLE / 60:.0f} minutes only {free():.1f} GB of memory are available, and it needs {need:g}. The largest:")
+            subprocess.run("ps -eo rss=,pid=,comm= --sort=-rss | head -5 | awk '{printf \"  %.1f GB  %s %s\\n\", $1 / 1048576, $2, $3}'", shell=True, stdout=sys.stderr)
+            sys.exit(NOT_STARTED)
+        time.sleep(min(5, LOOK))
+
+
+def under_me(child):
+    if not PROC:
+        return [child.pid] if child.poll() is None else []
+    return family(os.getpid(), processes())[1:]
+
+
+def stop(child):
+    """Ends the command and all it started; returns whether there was anything"""
+    any_left = False
+    for sign, patience in (signal.SIGTERM, 10), (signal.SIGKILL, 5):
+        end = time.monotonic() + patience
+        while True:
+            while True:  # what lost its parent is this script's child now: let it go
+                try:
+                    if os.waitpid(-1, os.WNOHANG)[0] == 0:
+                        break
+                except ChildProcessError:
+                    break
+            left = under_me(child) if PROC else group(child)
+            if not left:
+                return any_left
+            if patience:
+                for pid in left:
+                    try:
+                        os.kill(pid, sign)
+                    except ProcessLookupError:
+                        pass
+                patience = 0
+            any_left = True
+            if time.monotonic() > end:
+                break
+            time.sleep(.1)
+    return any_left
+
+
+def group(child):
+    try:
+        os.killpg(child.pid, 0)
+        return [-child.pid]
+    except (ProcessLookupError, PermissionError):
+        return []
+
+
+def inside_a_job():
+    """Whether a job that has its turn started this one"""
+    outer = os.environ.get("HEAVY_JOB", "")
+    if not outer.isdigit() or not PROC:
+        return bool(outer)
+    return os.getpid() in family(int(outer), processes())
+
+
+def run(command, limit, lock=None):
+    libc = ctypes.CDLL(None) if PROC else None
+    if PROC:
+        libc.prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER: a child that detaches itself stays under this script
+    me = os.getpid()
+
+    def in_child():
+        if PROC:
+            libc.prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG: it doesn't outlive this script, and so its turn
+            if os.getppid() != me:
+                os._exit(1)
+        else:
+            os.setpgid(0, 0)
+
+    def ended(number, _):
+        for one in signal.SIGTERM, signal.SIGINT, signal.SIGHUP:
+            signal.signal(one, signal.SIG_IGN)
+        raise SystemExit(128 + number)
+
+    for one in signal.SIGTERM, signal.SIGINT, signal.SIGHUP:
+        signal.signal(one, ended)
+    try:
+        child = subprocess.Popen(command, env={**os.environ, "HEAVY_JOB": str(me)}, preexec_fn=in_child,
+                                 pass_fds=[lock.fileno()] if lock else [])  # so the turn lasts as long as anything of the job
+    except OSError as error:
+        say(f"can't run {command[0]}: {error.strerror}")
+        return 127
+    try:
+        code = child.wait(limit)
+        if stop(child):
+            say("the command ended, and what it left running was stopped")
+        return code if code >= 0 else 128 - code
+    except subprocess.TimeoutExpired:
+        say(f"stopped: it took longer than its {limit / 60:g} minutes (--max)")
+        return TOO_LONG
+    finally:
+        stop(child)
+
+
+def status():
+    if not PROC:
+        sys.exit("heavy-job: --status needs /proc")
+    known, running = processes(), holders()
+    everyone = {**users("lock"), **users("gate")}
+    waiting = [pid for pid in everyone if pid not in running and known.get(pid, (0, 0))[0] not in everyone and pid != os.getpid()]
+    for title, pids in ("Running", running), ("Waiting, oldest first", sorted(waiting, key=lambda p: os.stat(f"/proc/{p}").st_mtime if p in known else 0)):
+        print(f"{title}: {len(pids) or 'none'}", *(f"  {about(pid)}" for pid in pids), sep="\n")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--beside", action="store_true", help="may run next to other --beside jobs")
+    parser.add_argument("--max", type=seconds, help="stop it after this long: 90s, 45m, 2h (45m)")
+    parser.add_argument("--free", type=float, default=6, help="GB of memory available before it starts (6)")
+    parser.add_argument("--status", action="store_true", help="who runs and who waits")
+    parser.add_argument("command", nargs=argparse.REMAINDER)
+    a = parser.parse_args()
+    if a.status:
+        return status()
+    command = a.command[1:] if a.command[:1] == ["--"] else a.command
+    if not command:
+        parser.error("no command")
+    if inside_a_job():  # it has the turn already; without a --max of its own, the outer one's counts
+        return run(command, a.max)
+    gate, lock = wait_for_turn(a.beside)
+    wait_for_memory(a.free)
+    gate.close()
+    return run(command, a.max or 45 * 60, lock)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

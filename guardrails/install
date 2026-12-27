@@ -7,6 +7,7 @@
 #   core.hooksPath is set for the whole machine unless that folder was there before: then the
 #   machine already decides which repos use it.
 # - docker, in ~/.local/bin: stands before the real one and refuses a privileged container.
+# - with heavy-job in that file, the queue for heavy jobs, in ~/.local/bin.
 # - on Linux, a memory cap on everything T3 Code's agents run (t3-memory.conf). With
 #   temp-files in that file, Claude Code's are deleted a week after their last use (claude-tmp.conf)
 # A hook that was edited on the machine is kept and reported; --force replaces it.
@@ -83,6 +84,11 @@ if type -P docker >/dev/null; then
   else
     echo "NOT refusing privileged containers: put ~/.local/bin before $(dirname "$(type -P docker)") in PATH" >&2
   fi
+fi
+
+if wants heavy-job; then
+  put "$HERE/heavy-job" "$HOME/.local/bin/heavy-job" 755
+  echo "heavy jobs: one queue, with heavy-job COMMAND"
 fi
 
 if [[ $(uname) == Linux ]]; then
