@@ -651,6 +651,19 @@ if [[ $(uname) == Linux ]]; then
   check "heavy-job: it waits for another project's own script, and sees it idle" exits 75 within 20 python3 "$queue" --free 0 true
   kill "$theirs"
   wait "$theirs" 2>/dev/null || true
+  # With nobody in the file, it keeps its place among heavy-job's own.
+  rm -f "$tmp/end" "$tmp/order"
+  job sh -c "$busy" "$tmp/before" "$tmp/end" &
+  until_file "$tmp/before"
+  job sh -c 'echo one >>"$0"' "$tmp/order" 2>/dev/null &
+  sleep 1
+  job sh -c 'echo two >>"$0"' "$tmp/order" 2>/dev/null &
+  sleep 1
+  (exec 8>>"$HEAVY_JOB_DIR/heavy-job.gate" 7>>"$HEAVY_JOB_DIR/heavy-job.lock"; flock 8; flock 7; exec 8>&-; echo theirs >>"$tmp/order") &
+  sleep 1
+  touch "$tmp/end"
+  wait
+  check "heavy-job: another project's own script waits behind those that came before" [ "$(tr '\n' ' ' <"$tmp/order")" = "one two theirs " ]
   # And one that goes first, by the steps in heavy-job's help.
   rm -f "$tmp/end" "$tmp/order"
   job sh -c "$busy" "$tmp/again" "$tmp/end" &
