@@ -13,9 +13,21 @@ Exit 75 means it never started and nothing was done: the job in front has done n
 free in that time. The message says who to tell; then start it again. One of those that wait gets it, and the next only if
 ten more minutes pass like that. "Nothing" is under a quarter of a core and no use of an NVIDIA card.
 
-The queue is two files in /tmp that any other script can lock too (flock): heavy-job.gate, exclusively, then heavy-job.lock,
-shared (--beside) or exclusively; let go of the gate once you have both. Don't start such a script with heavy-job: it
-would wait for itself. What systemd or docker starts for a command isn't
+One project can go first: write its folder's name in ~/.config/heavy-job/first (~/work/shop: shop), and its jobs, from any
+folder under one of that name, start before those that wait. A running job is never stopped for it. A job reads the file
+when it starts to wait; empty the file, or remove it, and new jobs take turns as before.
+
+The queue is files in /tmp that any other script can lock too (flock). Don't start such a script with heavy-job: it would
+wait for itself. It does this:
+  1. a job that goes first: lock heavy-job.first, shared. Any other, if the file has a name: lock heavy-job.line, exclusively
+  2. lock heavy-job.gate, exclusively, then heavy-job.lock, shared (--beside) or exclusively
+  3. a job that goes first lets go of heavy-job.first. Any other tries to lock that one exclusively, without waiting:
+     - it can: let go of it at once
+     - it can't, as one that goes first is waiting: let go of the lock and the gate, not of the line; wait until
+       heavy-job.first can be locked, let go of it, and back to 2
+  4. let go of the line and the gate, and start
+A script that knows only the gate and the lock still takes turns, but while the file has a name it passes those in the line.
+What systemd or docker starts for a command isn't
 its child, so it isn't stopped with it. Without /proc (macOS) there is a queue and a time limit, but no look at who is idle.
 """
 import argparse
@@ -55,7 +67,12 @@ def queue_file(name):
     try:
         return open(path, "r+")
     except FileNotFoundError:
-        return open(path, "a", opener=lambda p, flags: os.open(p, flags, 0o666))
+        file = open(path, "a")
+        try:
+            path.chmod(0o666)  # whatever the umask: other users' jobs take turns too
+        except PermissionError:
+            pass  # another user made it just now, and does this
+        return file
 
 
 # Who is who, read from /proc
@@ -160,14 +177,50 @@ class Watch:
         return idle
 
 
+def goes_first():
+    """The name in the file, or nothing"""
+    try:
+        return (Path.home() / ".config/heavy-job/first").read_text().strip()
+    except OSError:
+        return ""
+
+
+def locked(file, how):
+    """Locks it if it can be done now, and returns whether it could"""
+    try:
+        fcntl.flock(file, how | fcntl.LOCK_NB)
+        return True
+    except BlockingIOError:
+        return False
+
+
 def wait_for_turn(beside):
-    gate, lock = queue_file("gate"), queue_file("lock")
+    line, gate, lock, first = map(queue_file, ("line", "gate", "lock", "first"))
+    name = goes_first()
+    preferred = name in Path.cwd().parts
     turn = threading.Event()
 
     def take():  # In a thread: a blocked flock keeps its place in the line, and this one can look around meanwhile
-        fcntl.flock(gate, fcntl.LOCK_EX)
-        fcntl.flock(lock, fcntl.LOCK_SH if beside else fcntl.LOCK_EX)
-        turn.set()
+        if preferred:
+            fcntl.flock(first, fcntl.LOCK_SH)
+        elif name:  # so that those that wait keep their order when they let one pass
+            fcntl.flock(line, fcntl.LOCK_EX)
+        while True:
+            fcntl.flock(gate, fcntl.LOCK_EX)
+            while True:  # only who has the gate tries the lock, so trying again loses no place
+                mine = locked(lock, fcntl.LOCK_SH if beside else fcntl.LOCK_EX)
+                if not preferred and not locked(first, fcntl.LOCK_EX):
+                    break
+                if mine or not preferred:
+                    fcntl.flock(first, fcntl.LOCK_UN)
+                if mine:
+                    fcntl.flock(line, fcntl.LOCK_UN)
+                    return turn.set()
+                time.sleep(.2)
+            fcntl.flock(lock, fcntl.LOCK_UN)
+            fcntl.flock(gate, fcntl.LOCK_UN)
+            fcntl.flock(first, fcntl.LOCK_EX)
+            fcntl.flock(first, fcntl.LOCK_UN)
 
     threading.Thread(target=take, daemon=True).start()
     if turn.wait(.3):
@@ -297,12 +350,14 @@ def run(command, limit, lock=None):
 
 
 def status():
+    print(f"Goes first: {goes_first() or 'nobody'}", flush=True)
     if not PROC:
-        sys.exit("heavy-job: --status needs /proc")
+        sys.exit("heavy-job: who runs and who waits needs /proc")
     known, running = processes(), holders()
-    everyone = {**users("lock"), **users("gate")}
+    everyone, first = {**users("lock"), **users("gate"), **users("line")}, users("first")
     waiting = [pid for pid in everyone if pid not in running and known.get(pid, (0, 0))[0] not in everyone and pid != os.getpid()]
-    for title, pids in ("Running", running), ("Waiting, oldest first", sorted(waiting, key=lambda p: os.stat(f"/proc/{p}").st_mtime if p in known else 0)):
+    waiting.sort(key=lambda p: (not first.get(p), os.stat(f"/proc/{p}").st_mtime if p in known else 0))
+    for title, pids in ("Running", running), (f"Waiting, {'those that go first, then the ' if any(map(first.get, waiting)) else ''}oldest first", waiting):
         print(f"{title}: {len(pids) or 'none'}", *(f"  {about(pid)}" for pid in pids), sep="\n")
 
 

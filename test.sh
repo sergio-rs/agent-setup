@@ -556,11 +556,15 @@ check "coordinate: a database it can't read ends the watch" refuses env WATCH_EV
 queue="$copy/guardrails/heavy-job"
 export HEAVY_JOB_DIR="$tmp/queue" HEAVY_JOB_IDLE=2
 unset HEAVY_JOB
-mkdir -p "$HEAVY_JOB_DIR"
+export HOME="$tmp/queue-home"  # this machine's own file may name a project
+mkdir -p "$HEAVY_JOB_DIR" "$HOME"
 job() { python3 "$queue" --free 0 "$@"; }
 until_file() { for _ in $(seq 100); do [[ -e $1 ]] && return; sleep 0.1; done; return 1; }
 exits() { local want=$1 got=0; shift; "$@" >"$out" 2>&1 || got=$?; [[ $got == "$want" ]]; }
 check "heavy-job: the command's exit code comes back" exits 3 job sh -c "exit 3"
+for file in line gate lock first; do
+  check "heavy-job: another user's jobs can lock heavy-job.$file" mode_is "$HEAVY_JOB_DIR/heavy-job.$file" 666
+done
 check "heavy-job: one that isn't there" exits 127 job no-such-command
 check "heavy-job: a job started by a job doesn't wait for itself" exits 0 job python3 "$queue" true
 check "heavy-job: but its own time limit counts" exits 124 job python3 "$queue" --max 1s sleep 30
@@ -583,6 +587,34 @@ check "heavy-job: those behind a job at work wait, past the time for an idle one
 touch "$tmp/end"
 wait "$first" "$second" "$third" || true
 check "heavy-job: first come, first served" [ "$(tr '\n' ' ' <"$tmp/order")" = "second third " ]
+
+# One project goes first. Args: the name in the file; prints the order in which four jobs ran.
+in_turns() {
+  local home="$tmp/first-home" log="$tmp/turns" pids=() name folder
+  rm -rf "$home" "$log" "$tmp/holds" "$tmp/let-go"
+  mkdir -p "$home/.config/heavy-job" "$home/work/shop/app" "$home/work/shop-2"
+  echo "$1" >"$home/.config/heavy-job/first"
+  job sh -c "$busy" "$tmp/holds" "$tmp/let-go" >/dev/null 2>&1 &
+  pids+=($!)
+  until_file "$tmp/holds"
+  for name in one:shop-2 two:shop-2 shop:shop/app; do
+    folder=${name#*:}
+    (cd "$home/work/$folder" && HOME="$home" job sh -c 'echo "$0" >>"$1"' "${name%:*}" "$log" >/dev/null 2>&1) &
+    pids+=($!)
+    sleep 1
+  done
+  if [[ $(uname) == Linux ]]; then HOME="$home" python3 "$queue" --status >"$out"; fi
+  (cd "$home/work/shop-2" && HOME="$home" job sh -c 'echo late >>"$0"' "$log" >/dev/null 2>&1) &
+  pids+=($!)
+  sleep 1
+  touch "$tmp/let-go"
+  wait "${pids[@]}" || true
+  tr '\n' ' ' <"$log"
+}
+check "heavy-job: the project that goes first passes those that wait, and they keep their order" [ "$(in_turns shop)" = "shop one two late " ]
+[[ $(uname) != Linux ]] || check "heavy-job: --status says who goes first, and lists it first" \
+  bash -c "grep -q '^Goes first: shop' '$out' && grep -A1 '^Waiting' '$out' | grep -q 'work/shop/app'"
+check "heavy-job: with nobody in the file, first come, first served" [ "$(in_turns "")" = "one two shop late " ]
 
 job --beside sh -c 'touch "$0"; until [ -e "$1" ]; do sleep 0.1; done' "$tmp/one" "$tmp/one-end" &
 until_file "$tmp/one"
@@ -622,6 +654,32 @@ if [[ $(uname) == Linux ]]; then
   until_file "$tmp/theirs"
   check "heavy-job: it waits for another project's own script, and sees it idle" exits 75 within 20 python3 "$queue" --free 0 true
   kill "$theirs"
+  wait "$theirs" 2>/dev/null || true
+  # With nobody in the file, it keeps its place among heavy-job's own.
+  rm -f "$tmp/end" "$tmp/order"
+  job sh -c "$busy" "$tmp/before" "$tmp/end" &
+  until_file "$tmp/before"
+  job sh -c 'echo one >>"$0"' "$tmp/order" 2>/dev/null &
+  sleep 1
+  job sh -c 'echo two >>"$0"' "$tmp/order" 2>/dev/null &
+  sleep 1
+  (exec 8>>"$HEAVY_JOB_DIR/heavy-job.gate" 7>>"$HEAVY_JOB_DIR/heavy-job.lock"; flock 8; flock 7; exec 8>&-; echo theirs >>"$tmp/order") &
+  sleep 1
+  touch "$tmp/end"
+  wait
+  check "heavy-job: another project's own script waits behind those that came before" [ "$(tr '\n' ' ' <"$tmp/order")" = "one two theirs " ]
+  # And one that goes first, by the steps in heavy-job's help.
+  rm -f "$tmp/end" "$tmp/order"
+  job sh -c "$busy" "$tmp/again" "$tmp/end" &
+  until_file "$tmp/again"
+  job sh -c 'echo ours >>"$0"' "$tmp/order" 2>/dev/null &
+  sleep 1
+  (exec 6>>"$HEAVY_JOB_DIR/heavy-job.first" 8>>"$HEAVY_JOB_DIR/heavy-job.gate" 7>>"$HEAVY_JOB_DIR/heavy-job.lock"
+    flock -s 6; flock 8; flock 7; exec 6>&-; exec 8>&-; echo theirs >>"$tmp/order") &
+  sleep 1
+  touch "$tmp/end"
+  wait
+  check "heavy-job: another project's own script can go first too" [ "$(tr '\n' ' ' <"$tmp/order")" = "theirs ours " ]
 fi
 
 exit "$failed"

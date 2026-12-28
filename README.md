@@ -90,7 +90,7 @@ these.
 | A commit that credits an AI | `commit-msg` | Leave it out of the profile |
 | A privileged container, which can take the machine's screen | `docker`, a script before the real one | `ALLOW_PRIVILEGED=1` |
 | Agents that eat all the memory (Linux) | A cap of 20 GB for all of T3 Code's together | Change `guardrails/t3-memory.conf` |
-| Two heavy jobs at once, and one that never ends | [`heavy-job`](guardrails/heavy-job)` COMMAND`: they take turns, and one that lasts over 45 minutes is stopped | `--beside`, or a longer `--max` |
+| Two heavy jobs at once, and one that never ends | [`heavy-job`](guardrails/heavy-job)` COMMAND`: they take turns, and one that lasts over 45 minutes is stopped | `--beside`, a longer `--max`, or a project's name in `~/.config/heavy-job/first`: its jobs go first |
 | Old temp files that fill the disk (Linux) | Claude Code's go a week after their last use | Leave it out of the profile |
 
 <details>
