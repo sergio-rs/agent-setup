@@ -556,11 +556,15 @@ check "coordinate: a database it can't read ends the watch" refuses env WATCH_EV
 queue="$copy/guardrails/heavy-job"
 export HEAVY_JOB_DIR="$tmp/queue" HEAVY_JOB_IDLE=2
 unset HEAVY_JOB
-mkdir -p "$HEAVY_JOB_DIR"
+export HOME="$tmp/queue-home"  # this machine's own file may name a project
+mkdir -p "$HEAVY_JOB_DIR" "$HOME"
 job() { python3 "$queue" --free 0 "$@"; }
 until_file() { for _ in $(seq 100); do [[ -e $1 ]] && return; sleep 0.1; done; return 1; }
 exits() { local want=$1 got=0; shift; "$@" >"$out" 2>&1 || got=$?; [[ $got == "$want" ]]; }
 check "heavy-job: the command's exit code comes back" exits 3 job sh -c "exit 3"
+for file in line gate lock first; do
+  check "heavy-job: another user's jobs can lock heavy-job.$file" mode_is "$HEAVY_JOB_DIR/heavy-job.$file" 666
+done
 check "heavy-job: one that isn't there" exits 127 job no-such-command
 check "heavy-job: a job started by a job doesn't wait for itself" exits 0 job python3 "$queue" true
 check "heavy-job: but its own time limit counts" exits 124 job python3 "$queue" --max 1s sleep 30

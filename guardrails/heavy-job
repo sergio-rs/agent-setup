@@ -67,7 +67,12 @@ def queue_file(name):
     try:
         return open(path, "r+")
     except FileNotFoundError:
-        return open(path, "a", opener=lambda p, flags: os.open(p, flags, 0o666))
+        file = open(path, "a")
+        try:
+            path.chmod(0o666)  # whatever the umask: other users' jobs take turns too
+        except PermissionError:
+            pass  # another user made it just now, and does this
+        return file
 
 
 # Who is who, read from /proc
