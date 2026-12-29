@@ -2,3 +2,4 @@ commit-msg
 pre-commit
 temp-files
 heavy-job
+show-env

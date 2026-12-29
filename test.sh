@@ -22,7 +22,7 @@ printf '\n## Everywhere of mine\n' >"$copy/private/RULES.md"
 printf '\n%s\n## Memory and to-do lists\n%s\n' '<!-- homeserver agents: kept up to date by ./homeserver agents connect -->' '<!-- /homeserver agents -->' >"$full/AGENTS.md"
 printf -- '---\nname: local-skill\n---\n' >"$full/skills/local-skill/SKILL.md"
 echo "models" >"$full/rules/pstack-models.md"
-printf 'commit-msg\npre-commit\ntemp-files\nheavy-job\n' >"$full/guardrails"
+printf 'commit-msg\npre-commit\ntemp-files\nheavy-job\nshow-env\n' >"$full/guardrails"
 printf 'cursor/plugins pstack@cursor-plugins\n# a note\nemilkowalski/skills emil@emilkowalski\n' >"$full/claude-plugins"
 echo '{"skipDangerousModePermissionPrompt": true, "enabledPlugins": {"emil@emilkowalski": false}, "env": {"CLAUDE_CODE_TMPDIR": "/var/tmp"}}' >"$full/claude-settings.json"
 echo '{"toolCallVisibility": "showAll"}' >"$full/t3-client-settings.json"
@@ -63,7 +63,7 @@ skill_matches() {
   done < <(find "$src" -type f)
 }
 
-json_is() { [[ $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); [d := d[k] for k in sys.argv[2].split(".")]; print(json.dumps(d, sort_keys=True))' "$1" "$2") == "$3" ]]; }
+json_is() { [[ $(python3 -c 'import json,sys; d=json.load(open(sys.argv[1])); [d := d[int(k) if isinstance(d, list) else k] for k in sys.argv[2].split(".")]; print(json.dumps(d, sort_keys=True))' "$1" "$2") == "$3" ]]; }
 refuses_plain() { ! "$@" >"$out" 2>&1; }
 mode_is() { [[ $(stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1") == "$2" ]]; }
 no_merges() { ! grep -Eq '^(set|added) ' "$out"; }
@@ -358,6 +358,7 @@ reached() { guarded "$@" && grep -q '^real:' "$out"; }
 check "docker: installs before the real one" guarded "$copy/guardrails/install" full
 check "docker: the guard is in ~/.local/bin" same "$copy/guardrails/docker" "$home/.local/bin/docker"
 check "heavy-job: installed when the profile asks" same "$copy/guardrails/heavy-job" "$home/.local/bin/heavy-job"
+check "show-env: installed when the profile asks" same "$copy/guardrails/show-env" "$home/.local/bin/show-env"
 check "docker: and it says it is in use" grep -q '^docker: privileged containers are refused' "$out"
 check "docker: run --privileged is refused" stopped docker run -d --name a --privileged b
 check "docker: with options before run too" stopped docker --context c container run --privileged=true b
@@ -715,5 +716,62 @@ if [[ $(uname) == Linux ]]; then
   wait
   check "heavy-job: another project's own script can go first too" [ "$(tr '\n' ' ' <"$tmp/order")" = "theirs ours " ]
 fi
+
+# show-env, and the hook that keeps agents from printing a secrets file.
+home="$tmp/home-secrets"
+mkdir -p "$home/.claude" "$home/.claude-second"
+echo '{}' >"$home/.claude-second/.claude.json"
+echo '{"theme": "dark", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}]}}' >"$home/.claude/settings.json"
+chmod 600 "$home/.claude/settings.json"
+check "show-env: installs" run "$copy/guardrails/install" full
+settings=$(cat "$home/.claude/settings.json")
+check "show-env: the machine's own hook stays" json_is "$home/.claude/settings.json" hooks.PreToolUse.0.hooks.0.command '"mine"'
+check "show-env: and the guard goes beside it" json_is "$home/.claude/settings.json" hooks.PreToolUse.1.hooks.0.command "\"$home/.local/bin/show-env --guard\""
+check "show-env: every account gets it" json_is "$home/.claude-second/settings.json" hooks.PreToolUse.0.matcher '"Bash|Read"'
+check "show-env: the settings keep their mode" mode_is "$home/.claude/settings.json" 600
+run "$copy/guardrails/install" full
+check "show-env: a second time changes nothing" [ "$settings" = "$(cat "$home/.claude/settings.json")" ]
+guard="$copy/guardrails/show-env"
+cat >"$tmp/cases.py" <<'EOF'
+import json, subprocess, sys
+guard, cases = sys.argv[1:]
+wrong = seen = 0
+for line in open(cases):
+    if line.startswith("#"):
+        continue
+    expected, command = line.rstrip("\n").split("\t")
+    call = json.dumps({"tool_name": "Bash", "tool_input": {"command": command.replace("\\n", "\n")}})
+    status = subprocess.run([guard, "--guard"], input=call, text=True, capture_output=True).returncode
+    seen += 1
+    if status != {"no": 2, "ok": 0}[expected]:
+        wrong += 1
+        print("%s, but exit %d: %s" % (expected, status, command))
+sys.exit(1 if wrong or not seen else 0)
+EOF
+check "show-env: every case in show-env.cases" run python3 -I "$tmp/cases.py" "$guard" "$copy/guardrails/show-env.cases"
+reads() { echo "{\"tool_name\": \"Read\", \"tool_input\": {\"file_path\": \"$1\"}}" | "$guard" --guard 2>/dev/null; }
+check "show-env: reading a .env as a file is refused" refuses reads /srv/app/.env
+check "show-env: its example can be read" reads /srv/app/.env.example
+check "show-env: a call it can't read stops nothing" [ "$(echo nonsense | "$guard" --guard 2>/dev/null; echo $?)" = 1 ]
+cat >"$tmp/a.env" <<'EOF'
+# note
+TZ=Europe/Paris
+export DATA_DIR=/srv/data
+PORT=8080
+API_TOKEN=abc123
+FRIENDS_INVITE_PAGE=https://example.com/i/abc
+FEED=https://me:pw@example.com/feed
+ODD=q8Zr71LmPq02XvTy
+EMPTY_KEY=
+TEXT="first
+second secret line"
+EOF
+run "$guard" "$tmp/a.env" >/dev/null
+check "show-env: what is harmless is shown" [ "$(grep -v hidden "$out" | tr '\n' ' ')" = "DATA_DIR=/srv/data PORT=8080 EMPTY_KEY= " ]
+check "show-env: the rest is hidden, with its length" grep -qx 'API_TOKEN=(hidden, 6 characters)' "$out"
+check "show-env: no line without a name" lines_matching 0 'second' "$out"
+run "$guard" "$tmp/a.env" TZ API_TOKEN FRIENDS_INVITE_PAGE FEED ODD
+check "show-env: a variable by its name, unless it looks like a secret" [ "$(grep -v hidden "$out")" = "TZ=Europe/Paris" ]
+check "show-env: from another command" [ "$("$guard" - PORT <"$tmp/a.env")" = "PORT=8080" ]
 
 exit "$failed"
