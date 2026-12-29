@@ -315,6 +315,14 @@ git clone -q "$tmp/remote.git" "$tmp/another"
 SKIP_GITLEAKS=1 git -C "$tmp/another" commit -q --allow-empty -m "other"
 check "guardrails: a push from another clone goes through" run git -C "$tmp/another" push -q origin main
 check "guardrails: main moved since the last fetch: still refused" refuses git -C "$tmp/work-topic" push -q origin topic
+git -C "$tmp/another" push -q "$tmp/fork.git" main:trunk
+git -C "$work" remote set-url --push origin "$tmp/fork.git"
+check "guardrails: a fork whose default branch isn't here: it can't tell, so it goes through" run git -C "$tmp/work-topic" push -q origin topic
+git -C "$work" remote set-url --delete --push origin '.*'
+printf '#!/bin/sh\ncase "$*" in *receive-pack*) shift; eval "exec $*" ;; *) exec sleep 60 ;; esac\n' >"$tmp/slow-ssh"
+chmod +x "$tmp/slow-ssh"
+check "guardrails: a remote that doesn't answer holds no push up" run within 20 env GIT_SSH="$tmp/slow-ssh" GIT_SSH_VARIANT=simple git -C "$tmp/work-topic" push -q "ssh://host$tmp/remote.git" topic
+run git -C "$work" push -q origin :topic
 git -C "$work" pull -q --ff-only origin main
 check "guardrails: a branch at an older main is refused too" refuses git -C "$tmp/work-topic" push -q origin topic
 run env ALLOW_EMPTY_BRANCH=1 git -C "$tmp/work-topic" push -q origin topic
@@ -366,7 +374,7 @@ check "docker: ALLOW_PRIVILEGED=1 lets it through" reached env ALLOW_PRIVILEGED=
 # shellcheck disable=SC2088 # the file holds the ~ as it is
 printf '# a note\nme/public %s Host-Q7-docs\n' '~/terms' >"$home/.config/git/public-repos"
 printf '# mine\nHost-Q7\n' >"$home/terms"
-git init -q --bare "$tmp/me/public.git"
+git init -q --bare -b main "$tmp/me/public.git"
 git -C "$work" remote add public "$tmp/me/public.git"
 git -C "$work" rm -q --cached config 2>/dev/null || true
 caught() { refuses "$@" && grep -q ": term [0-9]" "$out"; }  # refused for a term, not for an error
@@ -379,6 +387,8 @@ add() { # FILE TEXT MESSAGE
 }
 undo() { git -C "$work" reset -q --hard HEAD~"$1"; }
 check "private-terms: a clean first push goes through" run push public
+check "private-terms: a term in an empty branch's name is refused" caught git -C "$work" push -q public main:host-q7
+check "private-terms: and isn't shown" lines_matching 0 'ost-q7' "$out"
 run add notes 'at host-q7.lan\n' "notes"
 run add notes 'nothing\n' "take it out"
 check "private-terms: a term added in one commit and removed in the next is refused" caught push public
@@ -450,7 +460,7 @@ run git -C "$work" push -q --no-verify public main
 run add notes 'already here, changed\nhost-q7\n' "beside it"
 check "private-terms: a line that is out already doesn't stop the next push" run push public
 check "private-terms: nor a push with nothing new" run push public
-check "private-terms: nor a new branch pushed by address" run git -C "$work" push -q "$tmp/me/public.git" main:again
+check "private-terms: nor a new branch pushed by address" run env ALLOW_EMPTY_BRANCH=1 git -C "$work" push -q "$tmp/me/public.git" main:again
 run git -C "$work" mv notes moved
 run git -C "$work" commit -q -m "rename"
 check "private-terms: nor a renamed file whose line is out" run push public
@@ -501,8 +511,6 @@ cp "$home/terms" "$home/host-q7/terms"
 cp "$home/.config/git/public-repos" "$tmp/list"
 echo 'me/public ~/host-q7/terms' >"$home/.config/git/public-repos"
 run commit "at host-q7"
-check "private-terms: a term in an empty branch's name is refused" caught git -C "$work" push -q public main:host-q7
-check "private-terms: and isn't shown" lines_matching 0 'ost-q7' "$out"
 check "private-terms: a term in the terms file's own path is refused" caught git -C "$work" push -q public main:later
 check "private-terms: and isn't shown" lines_matching 0 'ost-' "$out"
 printf '\357\273\277host-q7\n' >"$home/host-q7/terms"
