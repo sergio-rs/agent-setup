@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Install the guardrails: limits that hold whatever an agent decides, and for people too.
-# - git hooks, in ~/.config/git/hooks: pre-push refuses a force push, and a push of a
-#   private term to a repo in the profile's public-repos file (git-hooks/private-terms). If the profile's guardrails file
+# - git hooks, in ~/.config/git/hooks: pre-push refuses a force push, a new branch with no commit of its own, and a push
+#   of a private term to a repo in the profile's public-repos file (git-hooks/private-terms). If the profile's guardrails file
 #   names them, also commit-msg (refuses AI attribution) and pre-commit (gitleaks on what is staged).
 #   chain runs the repo's own hook of every other name, since a hooks path hides .git/hooks.
 #   core.hooksPath is set for the whole machine unless that folder was there before: then the

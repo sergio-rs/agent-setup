@@ -300,6 +300,15 @@ check "guardrails: a first push goes through" run git -C "$work" push -q origin 
 run git -C "$work" commit -q --amend --allow-empty -m "rewritten" --no-verify
 check "guardrails: a force push is refused" refuses git -C "$work" push -q --force origin main
 check "guardrails: ALLOW_FORCE_PUSH=1 lets it through" run env ALLOW_FORCE_PUSH=1 git -C "$work" push -q --force origin main
+git -C "$work" worktree add -q -b topic "$tmp/work-topic" main
+check "guardrails: a new branch with no commit of its own is refused" refuses git -C "$tmp/work-topic" push -q -u origin topic
+check "guardrails: and it names the folder" grep -q "You are in .*/work-topic\." "$out"
+check "guardrails: ALLOW_EMPTY_BRANCH=1 lets it through" run env ALLOW_EMPTY_BRANCH=1 git -C "$tmp/work-topic" push -q origin topic
+check "guardrails: once there, a push of it goes through" run git -C "$tmp/work-topic" push -q origin topic
+check "guardrails: deleting it goes through" run git -C "$tmp/work-topic" push -q origin :topic
+check "guardrails: a tag on main goes through" run git -C "$work" push -q origin main:refs/tags/v1
+SKIP_GITLEAKS=1 git -C "$tmp/work-topic" commit -q --allow-empty -m "work"
+check "guardrails: a new branch with a commit goes through" run git -C "$tmp/work-topic" push -q origin topic
 if command -v gitleaks >/dev/null; then
   printf 'aws_key = "AKIA%s"\n' "Z7Q3XWJ5RT2MNB6K" >"$work/config"
   git -C "$work" add config
@@ -451,7 +460,7 @@ run commit "$(printf 'Stra\303\237e-q7')"
 check "private-terms: a sharp s is two" caught push public
 check "private-terms: another way to write the address is the same repo" caught git -C "$work" push -q "$tmp/me//public.git/." main
 undo 1
-check "private-terms: a no-break space in a branch's name is fine" run git -C "$work" push -q public "main:refs/heads/a$(printf '\302\240')b"
+check "private-terms: a no-break space in a branch's name is fine" run env ALLOW_EMPTY_BRANCH=1 git -C "$work" push -q public "main:refs/heads/a$(printf '\302\240')b"
 run git -C "$work" tag -a out -m "host-q7, pushed past the hook"
 run git -C "$work" push -q --no-verify public out
 check "private-terms: a tag that is out can get another name" run git -C "$work" push -q public refs/tags/out:refs/tags/out2
@@ -483,7 +492,7 @@ printf '\357\273\277host-q7\n' >"$home/host-q7/terms"
 check "private-terms: a byte-order mark hides no term" caught git -C "$work" push -q public main:later
 undo 1
 printf 'broken\n' >"$home/.config/git/public-repos"
-check "private-terms: a broken line doesn't stop other repos" run git -C "$work" push -q public main:later
+check "private-terms: a broken line doesn't stop other repos" run env ALLOW_EMPTY_BRANCH=1 git -C "$work" push -q public main:later
 cp "$tmp/list" "$home/.config/git/public-repos"
 rm "$home/terms"
 run commit "clean"

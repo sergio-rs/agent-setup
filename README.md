@@ -85,6 +85,7 @@ these.
 | What it stops | How | To let one through |
 |---|---|---|
 | A force push that drops commits | `pre-push` | `ALLOW_FORCE_PUSH=1` |
+| A new branch with no commit of its own, pushed from the wrong folder | `pre-push` | `ALLOW_EMPTY_BRANCH=1` |
 | A private word, such as a name or a hostname, in a public repo | `pre-push`, against a list kept only on the machine | Allow the word in `public-repos` |
 | A secret in a commit | `pre-commit`, with [gitleaks](https://github.com/gitleaks/gitleaks) | `SKIP_GITLEAKS=1`, or `git config hooks.skipGitleaks true` for a repo |
 | A commit that credits an AI | `commit-msg` | Leave it out of the profile |

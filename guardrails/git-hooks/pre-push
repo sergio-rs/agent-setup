@@ -1,8 +1,8 @@
 #!/bin/sh
 # pre-push for me and every assistant on the machine: refuses a push that would rewrite a branch's
 # history on the remote (git push --force, -f, --force-with-lease, +ref), since commits there would
-# be lost. Pushing a new branch or deleting one goes through. ALLOW_FORCE_PUSH=1 lets one push
-# through on purpose.
+# be lost. A new branch goes through if it has commits of its own, and so does deleting one.
+# ALLOW_FORCE_PUSH=1 and ALLOW_EMPTY_BRANCH=1 let one push through on purpose.
 # Then private-terms, beside this file, reads what the push would publish if the repo is a public one.
 # It is core.hooksPath's pre-push, which hides .git/hooks, so it runs the
 # repo's own pre-push afterwards, as chain does for the other hook names.
@@ -16,6 +16,26 @@ if [ "${ALLOW_FORCE_PUSH:-}" != 1 ]; then
       echo "pre-push: refused. Pushing $local_ref to $remote_ref on $1 would drop commits the remote has" >&2
       echo "  (a force push, or the remote moved: git fetch, then rebase or merge). To force it on purpose:" >&2
       echo "  ALLOW_FORCE_PUSH=1 git push ..." >&2
+      exit 1
+    fi
+  done || exit 1
+fi
+# A new branch with no commit of its own is a push from the wrong folder: a worktree of a project with a
+# repo inside another gives both a branch of the same name, and only one of them has the work.
+if [ "${ALLOW_EMPTY_BRANCH:-}" != 1 ]; then
+  base=
+  for name in HEAD main master; do
+    base=$(git rev-parse -q --verify "refs/remotes/$1/$name") && break
+  done
+  printf '%s\n' "$input" | while read -r local_ref local_sha remote_ref remote_sha; do
+    [ -n "$base" ] || break
+    case $local_sha in *[!0]*) ;; *) continue ;; esac   # deleting a branch
+    case $remote_sha in *[!0]*) continue ;; esac        # it is there already
+    case $remote_ref in refs/heads/*) ;; *) continue ;; esac
+    if git merge-base --is-ancestor "$local_sha" "$base" 2>/dev/null; then
+      echo "pre-push: refused. ${remote_ref#refs/heads/} has no commit that $1 lacks." >&2
+      echo "  Is this the right repo? You are in $(git rev-parse --show-toplevel). To create the branch on purpose:" >&2
+      echo "  ALLOW_EMPTY_BRANCH=1 git push ..." >&2
       exit 1
     fi
   done || exit 1
