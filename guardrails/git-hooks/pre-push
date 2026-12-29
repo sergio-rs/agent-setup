@@ -20,28 +20,35 @@ if [ "${ALLOW_FORCE_PUSH:-}" != 1 ]; then
     fi
   done || exit 1
 fi
+if [ -f "$(dirname "$0")/../public-repos" ]; then
+  printf '%s\n' "$input" | "$(dirname "$0")/private-terms" "$2" || exit 1
+fi
 # A new branch with no commit of its own is a push from the wrong folder: a worktree of a project with a
-# repo inside another gives both a branch of the same name, and only one of them has the work.
+# repo inside another gives both a branch of the same name, and only one of them has the work. The remote
+# says what its default branch is: what this clone remembers can be old, or of another remote. It comes
+# after private-terms, which doesn't show a private branch name; this one shows it.
 if [ "${ALLOW_EMPTY_BRANCH:-}" != 1 ]; then
-  base=
-  for name in HEAD main master; do
-    base=$(git rev-parse -q --verify "refs/remotes/$1/$name") && break
-  done
+  asked=
   printf '%s\n' "$input" | while read -r local_ref local_sha remote_ref remote_sha; do
-    [ -n "$base" ] || break
     case $local_sha in *[!0]*) ;; *) continue ;; esac   # deleting a branch
     case $remote_sha in *[!0]*) continue ;; esac        # it is there already
     case $remote_ref in refs/heads/*) ;; *) continue ;; esac
+    if [ -z "$asked" ]; then
+      asked=1
+      head=$(git ls-remote --symref "$2" HEAD 2>/dev/null </dev/null)
+      base=$(printf '%s\n' "$head" | awk '$1 != "ref:" && $2 == "HEAD" { print $1 }')
+      name=$(printf '%s\n' "$head" | awk '$1 == "ref:" { sub("refs/heads/", "", $2); print $2 }')
+    fi
+    [ -n "$base" ] || break                             # an empty remote: this is its first push
+    # A default branch that moved since the last fetch isn't here: then the one fetched last.
+    git cat-file -e "$base" 2>/dev/null || base=refs/remotes/$1/$name
     if git merge-base --is-ancestor "$local_sha" "$base" 2>/dev/null; then
-      echo "pre-push: refused. ${remote_ref#refs/heads/} has no commit that $1 lacks." >&2
+      echo "pre-push: refused. ${remote_ref#refs/heads/} is new and has no commit of its own." >&2
       echo "  Is this the right repo? You are in $(git rev-parse --show-toplevel). To create the branch on purpose:" >&2
       echo "  ALLOW_EMPTY_BRANCH=1 git push ..." >&2
       exit 1
     fi
   done || exit 1
-fi
-if [ -f "$(dirname "$0")/../public-repos" ]; then
-  printf '%s\n' "$input" | "$(dirname "$0")/private-terms" "$2" || exit 1
 fi
 own="$(git rev-parse --path-format=absolute --git-common-dir)/hooks/pre-push"
 if [ -x "$own" ]; then

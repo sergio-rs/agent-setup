@@ -284,7 +284,7 @@ if [[ $(uname) == Linux ]]; then
   check "guardrails: the cleanup is switched on" lines_matching 1 'enable --now systemd-tmpfiles-clean.timer' "$home/systemctl-calls"
 fi
 check "guardrails: a hook without a file of its own links to chain" links_to "$hooks/post-commit" chain
-git init -q --bare "$tmp/remote.git"
+git init -q --bare -b main "$tmp/remote.git"
 work="$tmp/work"
 git init -q -b main "$work"
 git -C "$work" remote add origin "$tmp/remote.git"
@@ -304,8 +304,23 @@ git -C "$work" worktree add -q -b topic "$tmp/work-topic" main
 check "guardrails: a new branch with no commit of its own is refused" refuses git -C "$tmp/work-topic" push -q -u origin topic
 check "guardrails: and it names the folder" grep -q "You are in .*/work-topic\." "$out"
 check "guardrails: ALLOW_EMPTY_BRANCH=1 lets it through" run env ALLOW_EMPTY_BRANCH=1 git -C "$tmp/work-topic" push -q origin topic
-check "guardrails: once there, a push of it goes through" run git -C "$tmp/work-topic" push -q origin topic
 check "guardrails: deleting it goes through" run git -C "$tmp/work-topic" push -q origin :topic
+check "guardrails: by the remote's address it is refused too" refuses git -C "$tmp/work-topic" push -q "$tmp/remote.git" topic
+git init -q --bare -b trunk "$tmp/fork.git"
+git -C "$work" remote set-url --push origin "$tmp/fork.git"
+check "guardrails: a first push to an empty fork goes through" run git -C "$work" push -q origin main:trunk
+check "guardrails: a default branch by another name counts" refuses git -C "$tmp/work-topic" push -q origin topic
+git -C "$work" remote set-url --delete --push origin '.*'
+git clone -q "$tmp/remote.git" "$tmp/another"
+SKIP_GITLEAKS=1 git -C "$tmp/another" commit -q --allow-empty -m "other"
+check "guardrails: a push from another clone goes through" run git -C "$tmp/another" push -q origin main
+check "guardrails: main moved since the last fetch: still refused" refuses git -C "$tmp/work-topic" push -q origin topic
+git -C "$work" pull -q --ff-only origin main
+check "guardrails: a branch at an older main is refused too" refuses git -C "$tmp/work-topic" push -q origin topic
+run env ALLOW_EMPTY_BRANCH=1 git -C "$tmp/work-topic" push -q origin topic
+git -C "$tmp/work-topic" merge -q --ff-only main
+check "guardrails: a branch that is there can catch up with main" run git -C "$tmp/work-topic" push -q origin topic
+run git -C "$tmp/work-topic" push -q origin :topic
 check "guardrails: a tag on main goes through" run git -C "$work" push -q origin main:refs/tags/v1
 SKIP_GITLEAKS=1 git -C "$tmp/work-topic" commit -q --allow-empty -m "work"
 check "guardrails: a new branch with a commit goes through" run git -C "$tmp/work-topic" push -q origin topic
@@ -486,6 +501,8 @@ cp "$home/terms" "$home/host-q7/terms"
 cp "$home/.config/git/public-repos" "$tmp/list"
 echo 'me/public ~/host-q7/terms' >"$home/.config/git/public-repos"
 run commit "at host-q7"
+check "private-terms: a term in an empty branch's name is refused" caught git -C "$work" push -q public main:host-q7
+check "private-terms: and isn't shown" lines_matching 0 'ost-q7' "$out"
 check "private-terms: a term in the terms file's own path is refused" caught git -C "$work" push -q public main:later
 check "private-terms: and isn't shown" lines_matching 0 'ost-' "$out"
 printf '\357\273\277host-q7\n' >"$home/host-q7/terms"
