@@ -284,7 +284,7 @@ if [[ $(uname) == Linux ]]; then
   check "guardrails: the cleanup is switched on" lines_matching 1 'enable --now systemd-tmpfiles-clean.timer' "$home/systemctl-calls"
 fi
 check "guardrails: a hook without a file of its own links to chain" links_to "$hooks/post-commit" chain
-git init -q --bare "$tmp/remote.git"
+git init -q --bare -b main "$tmp/remote.git"
 work="$tmp/work"
 git init -q -b main "$work"
 git -C "$work" remote add origin "$tmp/remote.git"
@@ -300,6 +300,38 @@ check "guardrails: a first push goes through" run git -C "$work" push -q origin 
 run git -C "$work" commit -q --amend --allow-empty -m "rewritten" --no-verify
 check "guardrails: a force push is refused" refuses git -C "$work" push -q --force origin main
 check "guardrails: ALLOW_FORCE_PUSH=1 lets it through" run env ALLOW_FORCE_PUSH=1 git -C "$work" push -q --force origin main
+git -C "$work" worktree add -q -b topic "$tmp/work-topic" main
+check "guardrails: a new branch with no commit of its own is refused" refuses git -C "$tmp/work-topic" push -q -u origin topic
+check "guardrails: and it names the folder" grep -q "You are in .*/work-topic\." "$out"
+check "guardrails: ALLOW_EMPTY_BRANCH=1 lets it through" run env ALLOW_EMPTY_BRANCH=1 git -C "$tmp/work-topic" push -q origin topic
+check "guardrails: deleting it goes through" run git -C "$tmp/work-topic" push -q origin :topic
+check "guardrails: by the remote's address it is refused too" refuses git -C "$tmp/work-topic" push -q "$tmp/remote.git" topic
+git init -q --bare -b trunk "$tmp/fork.git"
+git -C "$work" remote set-url --push origin "$tmp/fork.git"
+check "guardrails: a first push to an empty fork goes through" run git -C "$work" push -q origin main:trunk
+check "guardrails: a default branch by another name counts" refuses git -C "$tmp/work-topic" push -q origin topic
+git -C "$work" remote set-url --delete --push origin '.*'
+git clone -q "$tmp/remote.git" "$tmp/another"
+SKIP_GITLEAKS=1 git -C "$tmp/another" commit -q --allow-empty -m "other"
+check "guardrails: a push from another clone goes through" run git -C "$tmp/another" push -q origin main
+check "guardrails: main moved since the last fetch: still refused" refuses git -C "$tmp/work-topic" push -q origin topic
+git -C "$tmp/another" push -q "$tmp/fork.git" main:trunk
+git -C "$work" remote set-url --push origin "$tmp/fork.git"
+check "guardrails: a fork whose default branch isn't here: it can't tell, so it goes through" run git -C "$tmp/work-topic" push -q origin topic
+git -C "$work" remote set-url --delete --push origin '.*'
+printf '#!/bin/sh\ncase "$*" in *receive-pack*) shift; eval "exec $*" ;; *) exec sleep 60 ;; esac\n' >"$tmp/slow-ssh"
+chmod +x "$tmp/slow-ssh"
+check "guardrails: a remote that doesn't answer holds no push up" run within 20 env GIT_SSH="$tmp/slow-ssh" GIT_SSH_VARIANT=simple git -C "$tmp/work-topic" push -q "ssh://host$tmp/remote.git" topic
+run git -C "$work" push -q origin :topic
+git -C "$work" pull -q --ff-only origin main
+check "guardrails: a branch at an older main is refused too" refuses git -C "$tmp/work-topic" push -q origin topic
+run env ALLOW_EMPTY_BRANCH=1 git -C "$tmp/work-topic" push -q origin topic
+git -C "$tmp/work-topic" merge -q --ff-only main
+check "guardrails: a branch that is there can catch up with main" run git -C "$tmp/work-topic" push -q origin topic
+run git -C "$tmp/work-topic" push -q origin :topic
+check "guardrails: a tag on main goes through" run git -C "$work" push -q origin main:refs/tags/v1
+SKIP_GITLEAKS=1 git -C "$tmp/work-topic" commit -q --allow-empty -m "work"
+check "guardrails: a new branch with a commit goes through" run git -C "$tmp/work-topic" push -q origin topic
 if command -v gitleaks >/dev/null; then
   printf 'aws_key = "AKIA%s"\n' "Z7Q3XWJ5RT2MNB6K" >"$work/config"
   git -C "$work" add config
@@ -342,7 +374,7 @@ check "docker: ALLOW_PRIVILEGED=1 lets it through" reached env ALLOW_PRIVILEGED=
 # shellcheck disable=SC2088 # the file holds the ~ as it is
 printf '# a note\nme/public %s Host-Q7-docs\n' '~/terms' >"$home/.config/git/public-repos"
 printf '# mine\nHost-Q7\n' >"$home/terms"
-git init -q --bare "$tmp/me/public.git"
+git init -q --bare -b main "$tmp/me/public.git"
 git -C "$work" remote add public "$tmp/me/public.git"
 git -C "$work" rm -q --cached config 2>/dev/null || true
 caught() { refuses "$@" && grep -q ": term [0-9]" "$out"; }  # refused for a term, not for an error
@@ -355,6 +387,8 @@ add() { # FILE TEXT MESSAGE
 }
 undo() { git -C "$work" reset -q --hard HEAD~"$1"; }
 check "private-terms: a clean first push goes through" run push public
+check "private-terms: a term in an empty branch's name is refused" caught git -C "$work" push -q public main:host-q7
+check "private-terms: and isn't shown" lines_matching 0 'ost-q7' "$out"
 run add notes 'at host-q7.lan\n' "notes"
 run add notes 'nothing\n' "take it out"
 check "private-terms: a term added in one commit and removed in the next is refused" caught push public
@@ -426,7 +460,7 @@ run git -C "$work" push -q --no-verify public main
 run add notes 'already here, changed\nhost-q7\n' "beside it"
 check "private-terms: a line that is out already doesn't stop the next push" run push public
 check "private-terms: nor a push with nothing new" run push public
-check "private-terms: nor a new branch pushed by address" run git -C "$work" push -q "$tmp/me/public.git" main:again
+check "private-terms: nor a new branch pushed by address" run env ALLOW_EMPTY_BRANCH=1 git -C "$work" push -q "$tmp/me/public.git" main:again
 run git -C "$work" mv notes moved
 run git -C "$work" commit -q -m "rename"
 check "private-terms: nor a renamed file whose line is out" run push public
@@ -451,7 +485,7 @@ run commit "$(printf 'Stra\303\237e-q7')"
 check "private-terms: a sharp s is two" caught push public
 check "private-terms: another way to write the address is the same repo" caught git -C "$work" push -q "$tmp/me//public.git/." main
 undo 1
-check "private-terms: a no-break space in a branch's name is fine" run git -C "$work" push -q public "main:refs/heads/a$(printf '\302\240')b"
+check "private-terms: a no-break space in a branch's name is fine" run env ALLOW_EMPTY_BRANCH=1 git -C "$work" push -q public "main:refs/heads/a$(printf '\302\240')b"
 run git -C "$work" tag -a out -m "host-q7, pushed past the hook"
 run git -C "$work" push -q --no-verify public out
 check "private-terms: a tag that is out can get another name" run git -C "$work" push -q public refs/tags/out:refs/tags/out2
@@ -483,7 +517,7 @@ printf '\357\273\277host-q7\n' >"$home/host-q7/terms"
 check "private-terms: a byte-order mark hides no term" caught git -C "$work" push -q public main:later
 undo 1
 printf 'broken\n' >"$home/.config/git/public-repos"
-check "private-terms: a broken line doesn't stop other repos" run git -C "$work" push -q public main:later
+check "private-terms: a broken line doesn't stop other repos" run env ALLOW_EMPTY_BRANCH=1 git -C "$work" push -q public main:later
 cp "$tmp/list" "$home/.config/git/public-repos"
 rm "$home/terms"
 run commit "clean"
