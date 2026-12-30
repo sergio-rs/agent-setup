@@ -27,6 +27,12 @@ ENV_FILE = re.compile(r"(?:^|/)(?:[\w.-]*\.env[*?]*|\.env\.[\w.*?-]+)$")
 KEY_FILE = re.compile(
     r"(?:^|/)(?:\.netrc|\.pgpass|\.credentials\.json|auth\.json|secrets\.ya?ml|id_(?:rsa|ecdsa|ed25519)|gh/hosts\.yml"
     r"|[\w.*?-]*[\w*?][.-]key[*?]*|secret)$")
+# The options of a search whose value is the next word, so that word is neither the pattern nor a file.
+OPTIONS_WITH_VALUE = {
+    "rg": r"-[A-Za-z]*[ABCEMTegjmrt]$|--(after-context|before-context|context|encoding|glob|iglob|max-columns|max-count|max-depth"
+          r"|regexp|replace|sort|sortr|threads|type|type-not)$",
+    **dict.fromkeys(("grep", "egrep", "fgrep", "zgrep"),
+                    r"-[A-Za-z]*[ABCDdem]$|--(after-context|before-context|context|devices|directories|max-count|regexp)$")}
 NOT_SECRET_FILE = re.compile(r"\.(?:example|sample|template|dist|schema)$")
 NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 
@@ -265,14 +271,18 @@ def stage_prints(words, reads, documents, tainted):
         return 0
     if program == "show-env" and most([tainted, *map(secrecy, reads)]) == 2:  # it knows a key file by its name only
         return 2
-    if program == "gh" and not {"-h", "--help"} & set(words):
-        return 2 if words[1:3] == ["auth", "token"] or (words[1:3] == ["auth", "status"] and {"-t", "--show-token"} & set(words)) else 0
+    if program == "gh" and "--help" not in words:  # its -h is the host
+        token = words[1:3] == ["auth", "token"] or (
+            words[1:3] == ["auth", "status"] and any(re.match(r"-[a-z]*t|--show-token(?!=false)", word) for word in words[3:]))
+        return 2 if token else 0
     if program not in PRINTERS:
         return 0
     args = words[1:]
-    files = [a for i, a in enumerate(args) if not a.startswith("-") and not (
-        program in PATTERN_FIRST and re.match(r"-[A-Za-z]*e$|--(regexp|expression)$", "".join(args[i - 1:i])))]
-    if program in PATTERN_FIRST and not any(re.match(r"-[A-Za-z]*[ef]|--(regexp|file|expression)", a) for a in args):
+    options = args[:args.index("--")] if "--" in args else args
+    takes = OPTIONS_WITH_VALUE.get(program) or (r"-[A-Za-z]*e$|--(regexp|expression)$" if program in PATTERN_FIRST else r"$.")
+    files = [a for i, a in enumerate(options) if not a.startswith("-") and not (i and re.match(takes, options[i - 1]))]
+    files += args[len(options) + 1:]  # after --, a word with a dash isn't an option
+    if program in PATTERN_FIRST and not any(re.match(r"-[A-Za-z]*[ef]|--(regexp|file|expression)", a) for a in options):
         files = files[1:]
     streams = [sub for a in files + reads if a.startswith("<()") for sub in a.subs]  # <(cat FILE)
     level = most([tainted, *map(secrecy, files + reads), *map(prints, streams)])
