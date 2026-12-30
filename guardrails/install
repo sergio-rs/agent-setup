@@ -96,10 +96,11 @@ fi
 
 if wants show-env; then
   put "$HERE/show-env" "$HOME/.local/bin/show-env" 755
+  unguarded=""
   # guard FILE MATCHER [NAME]: the hook in that file, beside those that are there; a second time changes nothing.
   # Antigravity keeps each hook under a name.
   guard() {
-    python3 -I - "$HOME/.local/bin/show-env" "$@" <<'EOF'
+    python3 -I - "$HOME/.local/bin/show-env" "$@" <<'EOF' || return 1
 import json, os, shlex, sys, tempfile
 
 command, path, matcher = shlex.quote(sys.argv[1]) + " --guard", os.path.realpath(sys.argv[2]), sys.argv[3]
@@ -108,8 +109,15 @@ try:
         settings = json.loads(file.read() or "{}")
 except FileNotFoundError:
     settings = {}
-before = settings.setdefault(sys.argv[4] if len(sys.argv) > 4 else "hooks", {}).setdefault("PreToolUse", [])
-if not any(hook.get("command") == command for entry in before for hook in entry.get("hooks", [])):
+except ValueError:
+    settings = None
+try:
+    before = settings.setdefault(sys.argv[4] if len(sys.argv) > 4 else "hooks", {}).setdefault("PreToolUse", [])
+    there = any(hook.get("command") == command for entry in before for hook in entry.get("hooks", []))
+    before.append
+except (AttributeError, TypeError):
+    sys.exit("NOT refusing to print a secrets file: %s isn't in the form expected; left as it was" % path)
+if not there:
     before.append({"matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": 10}]})
     made, new = tempfile.mkstemp(dir=os.path.dirname(path))
     with os.fdopen(made, "w") as file:
@@ -120,17 +128,25 @@ if not any(hook.get("command") == command for entry in before for hook in entry.
 EOF
     echo "~${1#"$HOME"}: printing a secrets file is refused; show-env FILE shows one without them"
   }
-  while IFS= read -r account <&3; do guard "$account/settings.json" "Bash|Read"; done 3< <(claude_accounts)
+  while IFS= read -r account <&3; do guard "$account/settings.json" "Bash|Read" || unguarded=1; done 3< <(claude_accounts)
   codex="${CODEX_HOME:-$HOME/.codex}"
   if [[ -d $codex ]]; then
-    guard "$codex/hooks.json" Bash
-    echo "  Codex skips a new hook until you trust it, once: run codex, type /hooks, and trust it"
+    if guard "$codex/hooks.json" Bash; then
+      echo "  Codex skips a new hook until you trust it, once: run codex, type /hooks, and trust it"
+    else
+      unguarded=1
+    fi
   fi
-  if [[ -d $HOME/.gemini/config ]]; then guard "$HOME/.gemini/config/hooks.json" "run_command|read_file" secrets-guard; fi
+  if [[ -d $HOME/.gemini/config ]]; then guard "$HOME/.gemini/config/hooks.json" "run_command|read_file" secrets-guard || unguarded=1; fi
   opencode="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
   if [[ -d $opencode ]]; then
     put "$HERE/show-env.opencode.js" "$opencode/plugins/secrets-guard.js" 644
     echo "~${opencode#"$HOME"}: the same, with a plugin"
+  fi
+  if ! cmp -s "$HERE/show-env" "$HOME/.local/bin/show-env"; then
+    echo "NOT sure to refuse: ~/.local/bin/show-env isn't this repo's, and an older one doesn't know every assistant" >&2
+    echo "  (run it again with --force)" >&2
+    unguarded=1
   fi
 fi
 
@@ -147,3 +163,5 @@ if [[ $(uname) == Linux ]]; then
     fi
   fi
 fi
+
+[[ -z ${unguarded:-} ]]

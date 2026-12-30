@@ -782,12 +782,25 @@ if command -v node >/dev/null; then
 const { default: plugin } = await import(process.argv[2])
 let before
 await plugin.setup({ tool: { hook: async (_, callback) => { before = callback } } })
-const refuses = (tool, input) => { try { before({ tool, input }); return false } catch (error) { return error.message.startsWith("Refused") } }
-process.exit(refuses("shell", { command: "cat .env" }) && refuses("read", { path: ".env" }) && !refuses("shell", { command: "ls" }) ? 0 : 1)
+const refuses = (tool, input) => before({ tool, input }).then(() => false, (error) => error.message.startsWith("Refused"))
+const [command, file, other] = [await refuses("shell", { command: "cat .env" }), await refuses("read", { path: ".env" }), await refuses("shell", { command: "ls" })]
+process.exit(command && file && !other ? 0 : 1)
 EOF
   cp "$home/.config/opencode/plugins/secrets-guard.js" "$tmp/plugin-installed.mjs"
   check "show-env: OpenCode's plugin refuses, and only what it should" run node "$tmp/plugin.mjs" "$tmp/plugin-installed.mjs"
+  sed 's/startsWith("Refused")/startsWith("")/; s/command && file && !other/!command \&\& !file/' "$tmp/plugin.mjs" >"$tmp/plugin-none.mjs"
+  check "show-env: without show-env it stops nothing" env HOME="$tmp/nowhere" node "$tmp/plugin-none.mjs" "$tmp/plugin-installed.mjs"
 fi
+echo '[]' >"$home/.codex/hooks.json"
+echo '# older' >>"$home/.local/bin/show-env"
+rm "$home/.config/opencode/plugins/secrets-guard.js"
+check "show-env: a hooks file in another form, and a show-env that isn't this one: it fails" refuses "$copy/guardrails/install" full
+check "show-env: it names the file" grep -q 'NOT refusing.*/.codex/hooks.json' "$out"
+check "show-env: which stays as it was" [ "$(cat "$home/.codex/hooks.json")" = "[]" ]
+check "show-env: it says the command is another" grep -q "show-env isn't this repo's" "$out"
+check "show-env: and the others still get theirs" same "$copy/guardrails/show-env.opencode.js" "$home/.config/opencode/plugins/secrets-guard.js"
+rm "$home/.codex/hooks.json"
+check "show-env: --force puts it right" run "$copy/guardrails/install" full --force
 check "show-env: a call it can't read stops nothing" [ "$(echo nonsense | "$guard" --guard 2>/dev/null; echo $?)" = 1 ]
 cat >"$tmp/a.env" <<'EOF'
 # note
