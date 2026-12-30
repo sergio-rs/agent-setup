@@ -755,7 +755,11 @@ for line in open(cases):
 sys.exit(1 if wrong or not seen else 0)
 EOF
 check "show-env: every case in show-env.cases" run python3 -I "$tmp/cases.py" "$guard" "$copy/guardrails/show-env.cases"
-reads() { [ "$(echo "{\"tool_name\": \"Read\", \"tool_input\": {\"file_path\": \"$2\"}}" | "$guard" --guard 2>/dev/null; echo $?)" = "$1" ]; }
+reads() {  # the status expected, a file
+  local status=0
+  printf '{"tool_name": "Read", "tool_input": {"file_path": "%s"}}' "$2" | "$guard" --guard 2>/dev/null || status=$?
+  [[ $status == "$1" ]]
+}
 check "show-env: reading a .env as a file is refused" reads 2 /srv/app/.env
 check "show-env: its example can be read" reads 0 /srv/app/.env.example
 check "show-env: a call it can't read stops nothing" [ "$(echo nonsense | "$guard" --guard 2>/dev/null; echo $?)" = 1 ]
