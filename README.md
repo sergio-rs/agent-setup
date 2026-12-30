@@ -88,7 +88,7 @@ these.
 | A new branch with no commit of its own, pushed from the wrong folder | `pre-push` | `ALLOW_EMPTY_BRANCH=1` |
 | A private word, such as a name or a hostname, in a public repo | `pre-push`, against a list kept only on the machine | Allow the word in `public-repos` |
 | A secret in a commit | `pre-commit`, with [gitleaks](https://github.com/gitleaks/gitleaks) | `SKIP_GITLEAKS=1`, or `git config hooks.skipGitleaks true` for a repo |
-| A secrets file, such as a `.env`, printed into a conversation, also over `ssh` | A hook in each assistant. [`show-env`](guardrails/show-env)` FILE` shows one with the secrets hidden | `ALLOW_SECRETS=1` |
+| A secrets file, such as a `.env` or a key, or the token of `gh`, printed into a conversation, also over `ssh` | A hook in each assistant. [`show-env`](guardrails/show-env)` FILE` shows one with the secrets hidden | `ALLOW_SECRETS=1` |
 | A commit that credits an AI | `commit-msg` | Leave it out of the profile |
 | A privileged container, which can take the machine's screen | `docker`, a script before the real one | `ALLOW_PRIVILEGED=1` |
 | Agents that eat all the memory (Linux) | A cap of 20 GB for all of T3 Code's together | Change `guardrails/t3-memory.conf` |

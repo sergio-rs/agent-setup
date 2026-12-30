@@ -801,6 +801,11 @@ check "show-env: it says the command is another" grep -q "show-env isn't this re
 check "show-env: and the others still get theirs" same "$copy/guardrails/show-env.opencode.js" "$home/.config/opencode/plugins/secrets-guard.js"
 rm "$home/.codex/hooks.json"
 check "show-env: --force puts it right" run "$copy/guardrails/install" full --force
+check "show-env: reading a key file is refused" reads 2 /home/me/.config/gh/hosts.yml
+echo 'c2VjcmV0==' >"$tmp/a-key"
+check "show-env: it shows nothing of a key file" refuses "$guard" "$tmp/a-key"
+check "show-env: nor when it comes from another command" [ -z "$(printf 'c2VjcmV0==\nc2VjcmV0MTIzNDU2Nzg=\n' | "$guard" -)" ]
+check "show-env: not even a part" lines_matching 0 'c2V' "$out"
 check "show-env: a call it can't read stops nothing" [ "$(echo nonsense | "$guard" --guard 2>/dev/null; echo $?)" = 1 ]
 cat >"$tmp/a.env" <<'EOF'
 # note
