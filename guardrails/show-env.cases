@@ -82,4 +82,16 @@ ok	export $(grep -v '^#' .env | xargs)
 ok	cut -d= -f1 .env | xargs
 ok	awk -F= '{print $1,length($2)}' .env
 ok	grep '^MEDIA_DIR\|^TZ=' .env.example
+no	cat .env | xargs -n 1
+no	cat .env | xargs -I {} echo {}
+no	xargs -a .env
+no	xargs --arg-file=.env -n1
+no	grep -E '^TZ|PORT=' .env
+no	grep -E '^(TZ|API_KEY)=' .env
+no	rg --passthru '^TZ=' .env
+ok	grep -m 1 '^TZ=' .env
+ok	grep '^TZ=\|^PUID=' .env
+ok	grep '^\(TZ\|PUID\)=' .env
+ok	grep -E '^TZ=|^MEDIA_DIR=' .env
+ok	ls *.py | xargs -n 1 echo
 ok	

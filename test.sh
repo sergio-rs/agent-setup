@@ -774,6 +774,8 @@ second secret line
 THIRD=1
 last"
 DOOR_PIN=482901
+BACKUP_CODES=123456
+CALLBACK=https://example.com/#access_token=abc
 CALENDAR=https://example.com/c?id=abc
 LAST_DIR=/srv/last
 EOF
@@ -781,7 +783,7 @@ run "$guard" "$tmp/a.env" >/dev/null
 check "show-env: what is harmless is shown" [ "$(grep -v hidden "$out" | tr '\n' ' ')" = "DATA_DIR=/srv/data PORT=8080 EMPTY_KEY= LAST_DIR=/srv/last " ]
 check "show-env: the rest is hidden, with its length" grep -qx 'API_TOKEN=(hidden, 6 characters)' "$out"
 check "show-env: no line without a name" lines_matching 0 'second\|THIRD' "$out"
-run "$guard" "$tmp/a.env" TZ API_TOKEN FRIENDS_INVITE_PAGE FEED ODD TEXT DOOR_PIN CALENDAR
+run "$guard" "$tmp/a.env" TZ API_TOKEN FRIENDS_INVITE_PAGE FEED ODD TEXT DOOR_PIN CALENDAR CALLBACK
 check "show-env: a variable by its name, unless it looks like a secret" [ "$(grep -v hidden "$out")" = "TZ=Europe/Paris" ]
 check "show-env: from another command" [ "$("$guard" - PORT <"$tmp/a.env")" = "PORT=8080" ]
 

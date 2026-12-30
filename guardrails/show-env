@@ -11,7 +11,8 @@ value; one that looks like a secret, by its name or by itself, stays hidden even
 The guard refuses a command that would put lines of a secrets file in front of the model (cat .env, grep x .env, the same
 inside ssh, sudo or bash -c). It lets through what doesn't print values: names (cut -d= -f1), counts, a value kept in a
 variable or given to another program, output sent to a file. It is there for slips. It doesn't see a file whose name is in
-a variable, one that a recursive grep finds, or a script that prints secrets. ALLOW_SECRETS=1 COMMAND lets one through.
+a variable, one that a recursive grep finds, or a script that prints secrets, and cut -d= -f1 shows the later lines of a
+value over several. ALLOW_SECRETS=1 COMMAND lets one through.
 """
 import json
 import os
@@ -20,7 +21,7 @@ import sys
 
 SECRET_NAME = re.compile(
     r"TOKEN|KEY|SECRET|PASS|PWD|INVITE|CREDENTIAL|AUTH|SALT|SESSION|COOKIE|PRIVATE|UUID|HASH|MANIFEST|WEBHOOK|DSN|TOPIC"
-    r"|(?:^|_)(?:PIN|OTP|CODE|SEED)(?:_|$)", re.I)
+    r"|(?:^|_)(?:PIN|OTP|CODE|SEED)S?(?:_|$)", re.I)
 SECRET_FILE = re.compile(
     r"(?:^|/)(?:[\w.-]*\.env[*?]*|\.env\.[\w.*?-]+|\.netrc|\.pgpass|\.credentials\.json|auth\.json|secrets\.ya?ml"
     r"|id_(?:rsa|ecdsa|ed25519))$")
@@ -35,7 +36,7 @@ HARMLESS = re.compile(r"|true|false|yes|no|on|off|-?\d{1,6}(?:\.\d+)?|[~.]{0,2}/
 def looks_secret(value):
     """An address with a login or a query in it, or a long run that mixes letters and digits."""
     runs = re.findall(r"[A-Za-z0-9_+-]{16,}", value)
-    return bool(re.search(r"://[^/\s]*@|[?&][^=\s]+=", value)) or any(re.search(r"\d", r) and re.search(r"[A-Za-z]", r) for r in runs)
+    return bool(re.search(r"://[^/\s]*@|[?&#][^=\s]+=", value)) or any(re.search(r"\d", r) and re.search(r"[A-Za-z]", r) for r in runs)
 
 
 def show(text, names):
@@ -188,15 +189,18 @@ def names_only(program, args):
     if program in GREPS:
         if re.search("[cql]" if program == "rg" else "[cqlL]", short) or re.search(r"--(count|quiet|silent|files-with)", text):
             return True
-        if "v" in short or re.search(r"(^| )(-\w*[ABC]|-\d|--(context|after|before|invert|regexp|file)|-\w*f)", text) or len(
+        if "v" in short or re.search(r"(^| )(-\w*[ABC]|-\d|--(context|after|before|invert|regexp|file|passthr)|-\w*f)", text) or len(
                 [a for a in args if re.match(r"-[A-Za-z]*e", a)]) > 1:
             return False
-        pattern = next((a for a in args if not a.startswith("-")), "")
+        pattern = next((a for i, a in enumerate(args) if not a.startswith("-") and args[i - 1:i] != ["-m"]), "")
         # With -o, a pattern held to the start of the line that can't reach past the =.
         if "o" in short and re.fullmatch(r"\^(?:\w|\\?[()+?|]|\*|\[[\w-]+\])+=?", pattern) and "|" not in re.sub(r"\([^()]*\)", "", pattern):
             return True
-        plain = re.fullmatch(r"\^\\?\(?([A-Za-z0-9_|\\]+)\\?\)?=(?:\.\*)?", pattern)
-        return bool(plain) and all(map(PLAIN_NAME.fullmatch, re.split(r"\\?\|", plain[1].rstrip("\\"))))
+        # ^NAME=, ^(NAME|NAME)= or ^NAME=|^NAME=
+        group = re.fullmatch(r"\^\\?\(([\w|\\]+?)\\?\)=(?:\.\*)?", pattern)
+        each = re.split(r"\\?\|", group[1]) if group else [
+            (re.fullmatch(r"\^(\w+)=(?:\.\*)?", part) or ("", ""))[1] for part in re.split(r"\\?\|", pattern)]
+        return all(map(PLAIN_NAME.fullmatch, each))
     if program == "cut":
         return bool(re.search(r"-d ?=", text) and re.search(r"-f ?1(?![\d,-])", text))
     if program in ("sed", "gsed"):
@@ -224,8 +228,17 @@ def stage_prints(words, reads, documents, tainted):
     if program in WRAPPERS:
         if any(prints(word) for word in words[1:] if re.search(r"\s", word)):
             return True
-        if program == "xargs" and tainted and (all(a.startswith("-") for a in words[1:]) or {"echo", "printf"} & set(words)):
-            return True
+        if program == "xargs":  # without a command it is an echo
+            rest = words[1:]
+            while rest and rest[0].startswith("-"):
+                option, rest = rest[0], rest[1:]
+                if re.fullmatch(r"-[nLPIdsEa]|--(arg-file|max-args|max-lines|max-procs|replace|delimiter)", option) and rest:
+                    tainted = tainted or (option in ("-a", "--arg-file") and is_secret(rest[0]))
+                    rest = rest[1:]
+                elif re.match(r"-a|--arg-file=", option):
+                    tainted = tainted or is_secret(re.sub(r"^(-a|--arg-file=)", "", option))
+            if tainted and (not rest or rest[0] in ("echo", "printf")):
+                return True
         if program in SHELLS and any(prints(text) for text in documents):
             return True
         for i, word in enumerate(words[1:], 1):
@@ -276,9 +289,8 @@ def prints(text):
 
 
 REFUSED = """Refused: this would print a secrets file, and what a command prints stays in the conversation.
-  See it with the secrets hidden:   show-env FILE          (one on another machine: ssh HOST 'cat FILE' | show-env)
+  Names, and what is harmless:      show-env FILE          (one on another machine: ssh HOST 'cat FILE' | show-env)
   One value that isn't a secret:    show-env FILE NAME
-  Only the names:                   cut -d= -f1 FILE
   Use a secret without seeing it:   keep it in a variable, VALUE=$(grep '^NAME=' FILE | cut -d= -f2-)
   Change one:                       sed -i
 If the user agreed to see it: ALLOW_SECRETS=1 before the command that prints it."""
