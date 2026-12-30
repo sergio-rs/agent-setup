@@ -1,0 +1,97 @@
+# What show-env --guard refuses (no) and lets through (ok); test.sh runs each line. \n is a new line.
+no	ssh box 'cat ~/server/.env | grep -i "book\|media_root\|library" | cut -c1-120'
+no	cat .env
+no	cd server && cat .env | head -5
+no	grep -i token server/.env
+no	grep TOKEN= .env
+no	grep '^API_TOKEN=' .env
+no	grep -E '^(TZ|API_KEY)=' .env
+no	grep -v '^TZ=' .env
+no	sed -n 1,20p ~/server/.env
+no	head -3 <.env
+no	awk -F= '{print $2}' .env
+no	awk -F= '{print}' .env
+no	cut -d= -f2 .env
+no	cut -d= -f1,2 .env
+no	grep -o 'TOKEN=.*' .env
+no	sudo -n -u agent cat /srv/app/.env.production
+no	ssh -p 22 box cat server/.env
+no	ssh box 'sudo -n -u agent -H bash -lc "tail -2 ~/app/.env"'
+no	ssh box bash -s <<'EOF'\ncd server\ncat .env\nEOF
+no	bash -c 'cat .env'
+no	docker exec web cat /app/.env
+no	echo "$(cat .env)"
+no	if true; then cat .env; fi
+no	cat .env 2>/dev/null
+no	cat .env | sort | tee copy
+no	cat ~/.ssh/id_ed25519
+no	cat .env*
+no	ls; X=1 cat .env
+ok	ALLOW_SECRETS=1 cat .env
+ok	ssh box 'ALLOW_SECRETS=1 cat .env'
+ok	grep -c TOKEN .env
+ok	grep -q '^TZ=' .env && echo yes
+ok	cut -d= -f1 .env
+ok	cut -d '=' -f 1 .env | sort
+ok	cat .env | cut -d= -f1
+ok	ssh box 'cat server/.env' | cut -d= -f1
+ok	ssh box 'cat server/.env' | show-env
+ok	grep -o '^[A-Z_]*=' .env
+ok	grep -oE '^[A-Za-z_]+' .env
+ok	sed 's/=.*//' .env
+ok	awk -F= '{print $1}' .env
+ok	grep '^TZ=' .env
+ok	grep -E '^(TZ|PUID)=' .env
+ok	cat .env.example
+ok	diff <(cut -d= -f1 .env) <(cut -d= -f1 .env.example)
+ok	VALUE=$(grep '^API_TOKEN=' .env | cut -d= -f2-)
+ok	curl -H "Authorization: Bearer $(grep '^API_TOKEN=' .env | cut -d= -f2-)" https://example.com
+ok	sed -i 's/^TZ=.*/TZ=UTC/' .env
+ok	cat .env > /secure/copy
+ok	cp .env .env.bak && ls -la .env && wc -l .env
+ok	grep -rn "\.env" docs/
+ok	grep -n 'cat .env' README.md
+ok	git commit -m "never cat .env"
+ok	docker compose --env-file .env up -d
+ok	set -a; . ./.env; set +a
+ok	cat <<'EOF' >notes.md\ncat .env\nEOF
+ok	cat ~/.ssh/id_ed25519.pub
+ok	source .env/bin/activate && cat README.md
+ok	echo "it's fine" | cat
+ok	sed -n "s/^PUID=//p" .env
+no	sed -n "s/^API_KEY=//p" .env
+ok	grep -oE "^TS_[A-Z_]+" <(ssh box "cat server/.env")
+no	grep TS_ <(ssh box "cat server/.env")
+ok	grep -oE "^(BACKUP|RESTIC)[A-Z_]*=" .env
+ok	grep -oE "^(COMPOSE_PROFILES|HOMESERVER_MODULES|MODULES|TS_TAILNET|MEDIA_LANGUAGE|LONGER_NAME)" .env
+no	grep -oE "^(COMPOSE_PROFILES|HOMESERVER_MODULES|TS_TAILNET|KAVITA_API_KEY|MEDIA_LANGUAGE)=.{0,3}" .env
+no	grep '^DATABASE_URL=' .env
+no	grep -A1 '^TZ=' .env
+no	grep -A 1 '^TZ=' .env
+no	grep -oE '[A-Za-z0-9_]+' .env
+no	grep -oE '^TZ|[a-z]+' .env
+no	grep -e '^TZ=' -e TOKEN .env
+no	grep -ecl .env
+no	rg -L TOKEN .env
+no	cat .env | xargs
+no	cat .env | xargs -n1 echo
+no	echo "$(<.env)"
+no	awk -F= '{print $1,length($2),$2}' .env
+ok	rg -c TOKEN .env
+ok	export $(grep -v '^#' .env | xargs)
+ok	cut -d= -f1 .env | xargs
+ok	awk -F= '{print $1,length($2)}' .env
+ok	grep '^MEDIA_DIR\|^TZ=' .env.example
+no	cat .env | xargs -n 1
+no	cat .env | xargs -I {} echo {}
+no	xargs -a .env
+no	xargs --arg-file=.env -n1
+no	grep -E '^TZ|PORT=' .env
+no	grep -E '^(TZ|API_KEY)=' .env
+no	rg --passthru '^TZ=' .env
+ok	grep -m 1 '^TZ=' .env
+ok	grep '^TZ=\|^PUID=' .env
+ok	grep '^\(TZ\|PUID\)=' .env
+ok	grep -E '^TZ=|^MEDIA_DIR=' .env
+ok	ls *.py | xargs -n 1 echo
+ok	
