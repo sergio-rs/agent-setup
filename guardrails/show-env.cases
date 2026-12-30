@@ -135,4 +135,23 @@ ok	grep -F -e nearai-key README.md
 ok	grep --regexp .env README.md
 ok	gh auth token --help
 ok	ssh gh uptime
+no	gh auth token -h github.com
+no	gh auth status -h github.com --show-token
+no	gh auth status -at
+no	gh auth status --show-token=true
+no	grep -- -e .env
+no	grep -C 3 TOKEN .env
+no	grep -A 2 -e TOKEN .env
+no	grep -r . .env
+no	grep -E TOKEN .env
+no	rg -t py TOKEN .env
+no	rg -g .env . .env
+ok	gh auth status -h github.com
+ok	grep -C 3 secret README.md
+ok	grep -rn -m 5 secret src/
+ok	rg -t py secret src/
+ok	rg -g '*.md' nearai-key
+ok	rg -n --type py -A 2 secret src/
+no	cat -- .env
+ok	grep -- -secret README.md
 ok	
