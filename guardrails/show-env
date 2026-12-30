@@ -26,7 +26,7 @@ ENV_FILE = re.compile(r"(?:^|/)(?:[\w.-]*\.env[*?]*|\.env\.[\w.*?-]+)$")
 # Those that aren't NAME=value: any line of them can be the secret. deepseek.key, nearai-key, a file named secret.
 KEY_FILE = re.compile(
     r"(?:^|/)(?:\.netrc|\.pgpass|\.credentials\.json|auth\.json|secrets\.ya?ml|id_(?:rsa|ecdsa|ed25519)|gh/hosts\.yml"
-    r"|[\w.-]*\w[.-]key|secret)$")
+    r"|[\w.*?-]*[\w*?][.-]key[*?]*|secret)$")
 NOT_SECRET_FILE = re.compile(r"\.(?:example|sample|template|dist|schema)$")
 NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 
@@ -247,28 +247,31 @@ def stage_prints(words, reads, documents, tainted):
         if inside:
             return inside
         if program == "xargs":  # without a command it is an echo
-            rest = words[1:]
+            rest, tainted = words[1:], most([tainted, *map(secrecy, reads)])
             while rest and rest[0].startswith("-"):
                 option, rest = rest[0], rest[1:]
                 if re.fullmatch(r"-[nLPIdsEa]|--(arg-file|max-args|max-lines|max-procs|replace|delimiter)", option) and rest:
-                    tainted = tainted or (secrecy(rest[0]) if option in ("-a", "--arg-file") else 0)
+                    tainted = most([tainted, secrecy(rest[0]) if option in ("-a", "--arg-file") else 0])
                     rest = rest[1:]
                 elif re.match(r"-a|--arg-file=", option):
-                    tainted = tainted or secrecy(re.sub(r"^(-a|--arg-file=)", "", option))
+                    tainted = most([tainted, secrecy(re.sub(r"^(-a|--arg-file=)", "", option))])
             if tainted and (not rest or rest[0] in ("echo", "printf")):
                 return tainted
         for i, word in enumerate(words[1:], 1):
             if word == "ALLOW_SECRETS=1":
                 return 0
-            if os.path.basename(word) in PRINTERS or word == "gh":
+            if os.path.basename(word) in PRINTERS or (os.path.basename(word) == "gh" and words[i + 1:i + 2] == ["auth"]):
                 return stage_prints(words[i:], reads, documents, tainted)
         return 0
-    if program == "gh":
+    if program == "show-env" and most([tainted, *map(secrecy, reads)]) == 2:  # it knows a key file by its name only
+        return 2
+    if program == "gh" and not {"-h", "--help"} & set(words):
         return 2 if words[1:3] == ["auth", "token"] or (words[1:3] == ["auth", "status"] and {"-t", "--show-token"} & set(words)) else 0
     if program not in PRINTERS:
         return 0
     args = words[1:]
-    files = [a for a in args if not a.startswith("-")]
+    files = [a for i, a in enumerate(args) if not a.startswith("-") and not (
+        program in PATTERN_FIRST and re.match(r"-[A-Za-z]*e$|--(regexp|expression)$", "".join(args[i - 1:i])))]
     if program in PATTERN_FIRST and not any(re.match(r"-[A-Za-z]*[ef]|--(regexp|file|expression)", a) for a in args):
         files = files[1:]
     streams = [sub for a in files + reads if a.startswith("<()") for sub in a.subs]  # <(cat FILE)
