@@ -119,10 +119,11 @@ Match the review to the risk. Text, comments and changes that tests fully cover:
 yourself. Other code: one independent review, which is also the one the repo's own rules ask for.
 Motion also gets an animation review, if there is a skill for it.
 
-Before you launch it, read how much of the first-choice reviewer's plan is used, and put the figure in
-the review's title or first line: "Codex: 12 % of 5 hours, 30 % of the week". While that plan has room
-for one more review (under about 90 % of every limit), the review goes there, routine ones too. Another
-provider reviews only when it hasn't, and the same line says so.
+If the user's notes name a command that picks the reviewer, run it before every review and send the
+review where it says, at once. Otherwise read how much of the first-choice reviewer's plan is used: while
+it has room for one more review (under about 90 % of every limit), the review goes there, routine ones
+too, and another provider reviews only when it hasn't. Either way, put the figure in the review's title
+or first line: "Codex: 12 % of 5 hours, 30 % of the week".
 
 Give the reviewer the task and the diff, never your own opinion. A finding blocks only if a realistic
 input now gives a worse result than the base branch. Anything else is a note.
