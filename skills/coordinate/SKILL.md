@@ -82,6 +82,8 @@ Use the user's current choices if their memory or rules hold them. Otherwise: th
 for design, motion and hard bugs, a cheaper one for clear, testable work, and a reviewer from a
 different model family than the author, or another model of the same family if there is only one.
 
+If those notes name a command that picks the model, run it before every launch and go by it.
+
 Count only on the providers and models this user has; with a single plan, spread the work over its
 models.
 
