@@ -727,7 +727,15 @@ echo theirs >"$home/other"
 ln -s "$home/other" "$home/.claude/settings.json.new"
 touch "$home/.claude-second/settings.json"
 chmod 640 "$home/.claude-second/settings.json"
+mkdir -p "$home/.codex" "$home/.gemini/config" "$home/.config/opencode"
+echo '{"hooks": {}}' >"$home/.codex/hooks.json"
+echo '{"mine": {"PreToolUse": []}}' >"$home/.gemini/config/hooks.json"
 check "show-env: installs" run "$copy/guardrails/install" full
+check "show-env: it says Codex has to trust it" grep -q '/hooks, and trust it' "$out"
+check "show-env: Codex gets the guard" json_is "$home/.codex/hooks.json" hooks.PreToolUse.0.matcher '"Bash"'
+check "show-env: Antigravity too, under a name" json_is "$home/.gemini/config/hooks.json" secrets-guard.PreToolUse.0.matcher '"run_command|read_file"'
+check "show-env: beside the ones it has" json_is "$home/.gemini/config/hooks.json" mine '{"PreToolUse": []}'
+check "show-env: OpenCode gets the plugin" same "$copy/guardrails/show-env.opencode.js" "$home/.config/opencode/plugins/secrets-guard.js"
 settings=$(cat "$home/.claude/settings.json")
 check "show-env: the machine's own hook stays" json_is "$home/.claude/settings.json" hooks.PreToolUse.0.hooks.0.command '"mine"'
 check "show-env: and the guard goes beside it" json_is "$home/.claude/settings.json" hooks.PreToolUse.1.hooks.0.command "\"$home/.local/bin/show-env --guard\""
@@ -762,6 +770,37 @@ reads() {  # the status expected, a file
 }
 check "show-env: reading a .env as a file is refused" reads 2 /srv/app/.env
 check "show-env: its example can be read" reads 0 /srv/app/.env.example
+antigravity() { printf '{"toolCall": {"name": "x", "args": {"%s": "%s"}}}' "$1" "$2" | "$guard" --guard >"$out"; }
+check "show-env: Antigravity's form of a command" antigravity CommandLine "cat .env"
+check "show-env: is refused as it expects" json_is "$out" decision '"deny"'
+check "show-env: and a file read" antigravity Path /srv/app/.env
+check "show-env: is refused too" json_is "$out" decision '"deny"'
+check "show-env: what is fine gets no answer" antigravity CommandLine "cut -d= -f1 .env"
+check "show-env: none at all" [ ! -s "$out" ]
+if command -v node >/dev/null; then
+  cat >"$tmp/plugin.mjs" <<'EOF'
+const { default: plugin } = await import(process.argv[2])
+let before
+await plugin.setup({ tool: { hook: async (_, callback) => { before = callback } } })
+const refuses = (tool, input) => before({ tool, input }).then(() => false, (error) => error.message.startsWith("Refused"))
+const [command, file, other] = [await refuses("shell", { command: "cat .env" }), await refuses("read", { path: ".env" }), await refuses("shell", { command: "ls" })]
+process.exit(command && file && !other ? 0 : 1)
+EOF
+  cp "$home/.config/opencode/plugins/secrets-guard.js" "$tmp/plugin-installed.mjs"
+  check "show-env: OpenCode's plugin refuses, and only what it should" run node "$tmp/plugin.mjs" "$tmp/plugin-installed.mjs"
+  sed 's/startsWith("Refused")/startsWith("")/; s/command && file && !other/!command \&\& !file/' "$tmp/plugin.mjs" >"$tmp/plugin-none.mjs"
+  check "show-env: without show-env it stops nothing" env HOME="$tmp/nowhere" node "$tmp/plugin-none.mjs" "$tmp/plugin-installed.mjs"
+fi
+echo '[]' >"$home/.codex/hooks.json"
+echo '# older' >>"$home/.local/bin/show-env"
+rm "$home/.config/opencode/plugins/secrets-guard.js"
+check "show-env: a hooks file in another form, and a show-env that isn't this one: it fails" refuses "$copy/guardrails/install" full
+check "show-env: it names the file" grep -q 'NOT refusing.*/.codex/hooks.json' "$out"
+check "show-env: which stays as it was" [ "$(cat "$home/.codex/hooks.json")" = "[]" ]
+check "show-env: it says the command is another" grep -q "show-env isn't this repo's" "$out"
+check "show-env: and the others still get theirs" same "$copy/guardrails/show-env.opencode.js" "$home/.config/opencode/plugins/secrets-guard.js"
+rm "$home/.codex/hooks.json"
+check "show-env: --force puts it right" run "$copy/guardrails/install" full --force
 check "show-env: a call it can't read stops nothing" [ "$(echo nonsense | "$guard" --guard 2>/dev/null; echo $?)" = 1 ]
 cat >"$tmp/a.env" <<'EOF'
 # note

@@ -8,8 +8,9 @@
 #   machine already decides which repos use it.
 # - docker, in ~/.local/bin: stands before the real one and refuses a privileged container.
 # - with heavy-job in that file, the queue for heavy jobs, in ~/.local/bin.
-# - with show-env in that file, a command that shows a .env without its secrets, in ~/.local/bin, and the hook in
-#   every Claude Code account's settings that refuses to print a secrets file. It needs python3.
+# - with show-env in that file, a command that shows a .env without its secrets, in ~/.local/bin, and what makes
+#   each assistant here refuse to print a secrets file: a hook in every Claude Code account, in Codex and in
+#   Antigravity, a plugin in OpenCode. It needs python3.
 # - on Linux, a memory cap on everything T3 Code's agents run (t3-memory.conf). With
 #   temp-files in that file, Claude Code's are deleted a week after their last use (claude-tmp.conf)
 # A hook that was edited on the machine is kept and reported; --force replaces it.
@@ -95,22 +96,29 @@ fi
 
 if wants show-env; then
   put "$HERE/show-env" "$HOME/.local/bin/show-env" 755
-  while IFS= read -r account <&3; do
-    # Beside the hooks that are there; a second time changes nothing.
-    python3 -I - "$account/settings.json" "$HOME/.local/bin/show-env" <<'EOF'
+  unguarded=""
+  # guard FILE MATCHER [NAME]: the hook in that file, beside those that are there; a second time changes nothing.
+  # Antigravity keeps each hook under a name.
+  guard() {
+    python3 -I - "$HOME/.local/bin/show-env" "$@" <<'EOF' || return 1
 import json, os, shlex, sys, tempfile
 
-path, command = sys.argv[1], shlex.quote(sys.argv[2]) + " --guard"
+command, path, matcher = shlex.quote(sys.argv[1]) + " --guard", os.path.realpath(sys.argv[2]), sys.argv[3]
 try:
     with open(path) as file:
-        text = file.read()
+        settings = json.loads(file.read() or "{}")
 except FileNotFoundError:
-    text = ""
-settings = json.loads(text or "{}")
-before = settings.setdefault("hooks", {}).setdefault("PreToolUse", [])
-if not any(hook.get("command") == command for entry in before for hook in entry.get("hooks", [])):
-    before.append({"matcher": "Bash|Read", "hooks": [{"type": "command", "command": command, "timeout": 10}]})
-    path = os.path.realpath(path)
+    settings = {}
+except ValueError:
+    settings = None
+try:
+    before = settings.setdefault(sys.argv[4] if len(sys.argv) > 4 else "hooks", {}).setdefault("PreToolUse", [])
+    there = any(hook.get("command") == command for entry in before for hook in entry.get("hooks", []))
+    before.append
+except (AttributeError, TypeError):
+    sys.exit("NOT refusing to print a secrets file: %s isn't in the form expected; left as it was" % path)
+if not there:
+    before.append({"matcher": matcher, "hooks": [{"type": "command", "command": command, "timeout": 10}]})
     made, new = tempfile.mkstemp(dir=os.path.dirname(path))
     with os.fdopen(made, "w") as file:
         file.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
@@ -118,8 +126,28 @@ if not any(hook.get("command") == command for entry in before for hook in entry.
         os.chmod(new, os.stat(path).st_mode & 0o777)
     os.replace(new, path)
 EOF
-    echo "~${account#"$HOME"}: printing a secrets file is refused; show-env FILE shows one without them"
-  done 3< <(claude_accounts)
+    echo "~${1#"$HOME"}: printing a secrets file is refused; show-env FILE shows one without them"
+  }
+  while IFS= read -r account <&3; do guard "$account/settings.json" "Bash|Read" || unguarded=1; done 3< <(claude_accounts)
+  codex="${CODEX_HOME:-$HOME/.codex}"
+  if [[ -d $codex ]]; then
+    if guard "$codex/hooks.json" Bash; then
+      echo "  Codex skips a new hook until you trust it, once: run codex, type /hooks, and trust it"
+    else
+      unguarded=1
+    fi
+  fi
+  if [[ -d $HOME/.gemini/config ]]; then guard "$HOME/.gemini/config/hooks.json" "run_command|read_file" secrets-guard || unguarded=1; fi
+  opencode="${XDG_CONFIG_HOME:-$HOME/.config}/opencode"
+  if [[ -d $opencode ]]; then
+    put "$HERE/show-env.opencode.js" "$opencode/plugins/secrets-guard.js" 644
+    echo "~${opencode#"$HOME"}: the same, with a plugin"
+  fi
+  if ! cmp -s "$HERE/show-env" "$HOME/.local/bin/show-env"; then
+    echo "NOT sure to refuse: ~/.local/bin/show-env isn't this repo's, and an older one doesn't know every assistant" >&2
+    echo "  (run it again with --force)" >&2
+    unguarded=1
+  fi
 fi
 
 if [[ $(uname) == Linux ]]; then
@@ -135,3 +163,5 @@ if [[ $(uname) == Linux ]]; then
     fi
   fi
 fi
+
+[[ -z ${unguarded:-} ]]
