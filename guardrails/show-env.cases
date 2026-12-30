@@ -94,4 +94,45 @@ ok	grep '^TZ=\|^PUID=' .env
 ok	grep '^\(TZ\|PUID\)=' .env
 ok	grep -E '^TZ=|^MEDIA_DIR=' .env
 ok	ls *.py | xargs -n 1 echo
+no	cat ~/.config/gh/hosts.yml
+no	ssh box 'cat ~/.config/gh/hosts.yml' | grep -v user
+no	gh auth token
+no	gh auth token | head -c 8
+no	gh auth status --show-token
+no	ssh box 'sudo -n -u agent -H bash -lc "gh auth token"'
+no	echo "$(gh auth token)"
+no	cat ~/.config/home-assistant-mcp/secret
+no	cat ~/.config/opencode/deepseek.key
+no	head -c 10 config/nearai-key
+no	cut -d= -f1 config/nearai-key
+no	cat config/nearai-key | cut -d= -f1
+no	sed 's/=.*//' server.key
+no	grep -o '^[A-Za-z]*' server.key
+no	xargs -a server.key
+ok	gh auth status
+ok	gh pr view 4 --json title
+ok	GH_TOKEN=$(gh auth token) make release
+ok	gh auth token | docker login ghcr.io -u me --password-stdin
+ok	curl -H "Authorization: Bearer $(cat ~/.config/home-assistant-mcp/secret)" http://ha.example/api
+ok	KEY=$(cat config/nearai-key)
+ok	wc -c < config/nearai-key
+ok	grep -c . server.key
+ok	ls -la ~/.config/gh/hosts.yml
+ok	cat docs/secret/README.md keyboard.md
+ok	grep -rn secret src/
+ok	cat ~/.ssh/deploy-key.pub
+no	ssh gh cat .env
+no	sudo /usr/bin/gh auth token
+no	xargs < config/nearai-key
+no	cat .env | xargs -a config/nearai-key | cut -d= -f1
+no	cat config/*.key
+no	cat config/*-key
+no	cat config/nearai-key | show-env
+no	show-env - < config/nearai-key
+no	grep -e TOKEN .env
+no	sed -n -e 1,5p .env
+ok	grep -F -e nearai-key README.md
+ok	grep --regexp .env README.md
+ok	gh auth token --help
+ok	ssh gh uptime
 ok	

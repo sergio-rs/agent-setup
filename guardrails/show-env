@@ -9,7 +9,7 @@ A value is shown when it is plainly harmless: a number, yes or no, a path. Name 
 value; one that looks like a secret, by its name or by itself, stays hidden even then.
 
 The guard refuses a command that would put lines of a secrets file in front of the model (cat .env, grep x .env, the same
-inside ssh, sudo or bash -c). It lets through what doesn't print values: names (cut -d= -f1), counts, a value kept in a
+inside ssh, sudo or bash -c), the file of a key, or GitHub's token (gh auth token). It lets through what doesn't print values: names (cut -d= -f1), counts, a value kept in a
 variable or given to another program, output sent to a file. It is there for slips. It doesn't see a file whose name is in
 a variable, one that a recursive grep finds, or a script that prints secrets, and cut -d= -f1 shows the later lines of a
 value over several. ALLOW_SECRETS=1 COMMAND lets one through.
@@ -22,9 +22,11 @@ import sys
 SECRET_NAME = re.compile(
     r"TOKEN|KEY|SECRET|PASS|PWD|INVITE|CREDENTIAL|AUTH|SALT|SESSION|COOKIE|PRIVATE|UUID|HASH|MANIFEST|WEBHOOK|DSN|TOPIC"
     r"|(?:^|_)(?:PIN|OTP|CODE|SEED)S?(?:_|$)", re.I)
-SECRET_FILE = re.compile(
-    r"(?:^|/)(?:[\w.-]*\.env[*?]*|\.env\.[\w.*?-]+|\.netrc|\.pgpass|\.credentials\.json|auth\.json|secrets\.ya?ml"
-    r"|id_(?:rsa|ecdsa|ed25519))$")
+ENV_FILE = re.compile(r"(?:^|/)(?:[\w.-]*\.env[*?]*|\.env\.[\w.*?-]+)$")
+# Those that aren't NAME=value: any line of them can be the secret. deepseek.key, nearai-key, a file named secret.
+KEY_FILE = re.compile(
+    r"(?:^|/)(?:\.netrc|\.pgpass|\.credentials\.json|auth\.json|secrets\.ya?ml|id_(?:rsa|ecdsa|ed25519)|gh/hosts\.yml"
+    r"|[\w.*?-]*[\w*?][.-]key[*?]*|secret)$")
 NOT_SECRET_FILE = re.compile(r"\.(?:example|sample|template|dist|schema)$")
 NAME = r"[A-Za-z_][A-Za-z0-9_]*"
 
@@ -54,8 +56,8 @@ def show(text, names):
             inside = value[0]
         bare = value.strip("'\"")
         hidden = inside or SECRET_NAME.search(name) or looks_secret(bare) or not (names or HARMLESS.fullmatch(bare))
-        if names and name not in names:
-            continue
+        if (names and name not in names) or bare == "=" or (not bare and name != name.upper() and looks_secret(name)):
+            continue  # not asked for, or a key that ends in = and not a name
         yield "%s=%s" % (name, "(hidden, %d characters)" % len(bare) if hidden and bare else value)
 
 
@@ -177,12 +179,15 @@ def lex(text):
     return out
 
 
-def is_secret(path):
-    return bool(SECRET_FILE.search(path)) and not NOT_SECRET_FILE.search(path)
+# What is secret in a file, or in what a command prints: nothing (0), the values of a .env (1), all of it (2).
 
 
-def names_only(program, args):
-    """Whether what this program prints of a .env has no values in it."""
+def secrecy(path):
+    return 0 if NOT_SECRET_FILE.search(path) else 2 if KEY_FILE.search(path) else 1 if ENV_FILE.search(path) else 0
+
+
+def names_only(program, args, level):
+    """Whether what this program prints of a secrets file has no secret in it."""
     text = " ".join(args)
     # The one-letter options, up to one that takes a value: in -ecl, cl is a pattern.
     short = "".join(re.match(r"-([A-Za-z]*?)(?:[efmABCdD].*|\d.*)?$", a)[1] for a in args if re.match(r"-[A-Za-z]+\d*$", a))
@@ -191,6 +196,8 @@ def names_only(program, args):
             return True
         if "v" in short or re.search(r"(^| )(-\w*[ABC]|-\d|--(context|after|before|invert|regexp|file|passthr)|-\w*f)", text) or len(
                 [a for a in args if re.match(r"-[A-Za-z]*e", a)]) > 1:
+            return False
+        if level == 2:
             return False
         pattern = next((a for i, a in enumerate(args) if not a.startswith("-") and args[i - 1:i] != ["-m"]), "")
         # With -o, a pattern held to the start of the line that can't reach past the =.
@@ -201,11 +208,15 @@ def names_only(program, args):
         each = re.split(r"\\?\|", group[1]) if group else [
             (re.fullmatch(r"\^(\w+)=(?:\.\*)?", part) or ("", ""))[1] for part in re.split(r"\\?\|", pattern)]
         return all(map(PLAIN_NAME.fullmatch, each))
+    if program in ("sed", "gsed") and ("i" in short or "--in-place" in text):
+        return True
+    if level == 2:
+        return False
     if program == "cut":
         return bool(re.search(r"-d ?=", text) and re.search(r"-f ?1(?![\d,-])", text))
     if program in ("sed", "gsed"):
         one = re.search(r"(?:^| )s(\W)\^(%s)=\1\1p(?: |$)" % NAME, text)
-        return bool("i" in short or "--in-place" in text or re.search(r"s(\W)=\.\*\$?\1", text)
+        return bool(re.search(r"s(\W)=\.\*\$?\1", text)
                     or (one and "n" in short and PLAIN_NAME.fullmatch(one[2])))
     if program in ("awk", "gawk", "mawk"):
         text = re.sub(r"length\(\$\d\)", "", text)
@@ -214,52 +225,63 @@ def names_only(program, args):
     return False
 
 
+def most(levels):
+    return max(levels, default=0)
+
+
 def stage_prints(words, reads, documents, tainted):
-    """Whether one command of a pipeline puts lines of a secrets file on its output."""
+    """What is secret in the output of one command of a pipeline, which reads something as secret as tainted."""
     while words and (words[0] in KEYWORDS or re.match(NAME + "=", words[0])):
         if words[0] == "ALLOW_SECRETS=1":
-            return False
+            return 0
         words = words[1:]
     if not words:
-        return any(map(is_secret, reads))  # $(<FILE)
+        return most(map(secrecy, reads))  # $(<FILE)
     program = os.path.basename(words[0])
     if program in ("echo", "printf"):
-        return any(prints(sub) for word in words for sub in word.subs)
+        return most(prints(sub) for word in words for sub in word.subs)
     if program in WRAPPERS:
-        if any(prints(word) for word in words[1:] if re.search(r"\s", word)):
-            return True
+        inside = most(prints(word) for word in words[1:] if re.search(r"\s", word))
+        if program in SHELLS:
+            inside = most([inside, *map(prints, documents)])
+        if inside:
+            return inside
         if program == "xargs":  # without a command it is an echo
-            rest = words[1:]
+            rest, tainted = words[1:], most([tainted, *map(secrecy, reads)])
             while rest and rest[0].startswith("-"):
                 option, rest = rest[0], rest[1:]
                 if re.fullmatch(r"-[nLPIdsEa]|--(arg-file|max-args|max-lines|max-procs|replace|delimiter)", option) and rest:
-                    tainted = tainted or (option in ("-a", "--arg-file") and is_secret(rest[0]))
+                    tainted = most([tainted, secrecy(rest[0]) if option in ("-a", "--arg-file") else 0])
                     rest = rest[1:]
                 elif re.match(r"-a|--arg-file=", option):
-                    tainted = tainted or is_secret(re.sub(r"^(-a|--arg-file=)", "", option))
+                    tainted = most([tainted, secrecy(re.sub(r"^(-a|--arg-file=)", "", option))])
             if tainted and (not rest or rest[0] in ("echo", "printf")):
-                return True
-        if program in SHELLS and any(prints(text) for text in documents):
-            return True
+                return tainted
         for i, word in enumerate(words[1:], 1):
             if word == "ALLOW_SECRETS=1":
-                return False
-            if os.path.basename(word) in PRINTERS:
+                return 0
+            if os.path.basename(word) in PRINTERS or (os.path.basename(word) == "gh" and words[i + 1:i + 2] == ["auth"]):
                 return stage_prints(words[i:], reads, documents, tainted)
-        return False
+        return 0
+    if program == "show-env" and most([tainted, *map(secrecy, reads)]) == 2:  # it knows a key file by its name only
+        return 2
+    if program == "gh" and not {"-h", "--help"} & set(words):
+        return 2 if words[1:3] == ["auth", "token"] or (words[1:3] == ["auth", "status"] and {"-t", "--show-token"} & set(words)) else 0
     if program not in PRINTERS:
-        return False
+        return 0
     args = words[1:]
-    files = [a for a in args if not a.startswith("-")]
+    files = [a for i, a in enumerate(args) if not a.startswith("-") and not (
+        program in PATTERN_FIRST and re.match(r"-[A-Za-z]*e$|--(regexp|expression)$", "".join(args[i - 1:i])))]
     if program in PATTERN_FIRST and not any(re.match(r"-[A-Za-z]*[ef]|--(regexp|file|expression)", a) for a in args):
         files = files[1:]
     streams = [sub for a in files + reads if a.startswith("<()") for sub in a.subs]  # <(cat FILE)
-    return (tainted or any(map(is_secret, files + reads)) or any(map(prints, streams))) and not names_only(program, args)
+    level = most([tainted, *map(secrecy, files + reads), *map(prints, streams)])
+    return 0 if names_only(program, args, level) else level
 
 
 def prints(text):
-    """Whether this shell command would show lines of a secrets file."""
-    words, reads, documents, tainted, hidden = [], [], [], False, False
+    """What is secret in what this shell command would show."""
+    words, reads, documents, tainted, hidden = [], [], [], 0, False
     tokens = lex(text) + ["\n"]
     i = 0
     while i < len(tokens):
@@ -278,20 +300,20 @@ def prints(text):
         elif token == "\n" and i + 1 < len(tokens) and isinstance(tokens[i + 1], tuple):
             pass  # a here-document belongs to the command before it
         else:
-            tainted = stage_prints(words, reads, documents, tainted) and not hidden
+            tainted = 0 if hidden else stage_prints(words, reads, documents, tainted)
             if token not in ("|", "|&"):
                 if tainted:
-                    return True
-                tainted = False
+                    return tainted
             words, reads, documents, hidden = [], [], [], False
         i += 1
-    return False
+    return 0
 
 
 REFUSED = """Refused: this would print a secrets file, and what a command prints stays in the conversation.
   Names, and what is harmless:      show-env FILE          (one on another machine: ssh HOST 'cat FILE' | show-env)
   One value that isn't a secret:    show-env FILE NAME
   Use a secret without seeing it:   keep it in a variable, VALUE=$(grep '^NAME=' FILE | cut -d= -f2-)
+                                    or VALUE=$(cat KEY_FILE), VALUE=$(gh auth token)
   Change one:                       sed -i
 If the user agreed to see it: ALLOW_SECRETS=1 before the command that prints it."""
 
@@ -303,7 +325,7 @@ def guard():
         given = (antigravity or {}).get("args") or call.get("tool_input") or {}
         command = given.get("command") or given.get("CommandLine")
         path = given.get("file_path") or given.get("path") or given.get("Path")
-        refused = prints(command) if isinstance(command, str) else isinstance(path, str) and is_secret(path)
+        refused = prints(command) if isinstance(command, str) else isinstance(path, str) and secrecy(path)
     except Exception as error:  # a fault here must not stop every command
         print("show-env --guard: not checked, %s" % type(error).__name__, file=sys.stderr)
         return 1
@@ -322,6 +344,9 @@ def main(args):
     if args[:1] in (["-h"], ["--help"]) or (not args and sys.stdin.isatty()):
         print(__doc__.strip())
         return 0
+    if args and secrecy(args[0]) == 2:
+        print("show-env: %s isn't NAME=value: all of it can be secret, so nothing is shown" % args[0], file=sys.stderr)
+        return 1
     try:
         if args and args[0] != "-":
             with open(args[0], encoding="utf-8", errors="replace") as file:
