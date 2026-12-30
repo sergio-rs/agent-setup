@@ -19,7 +19,8 @@ import re
 import sys
 
 SECRET_NAME = re.compile(
-    r"TOKEN|KEY|SECRET|PASS|PWD|INVITE|CREDENTIAL|AUTH|SALT|SESSION|COOKIE|PRIVATE|UUID|HASH|MANIFEST|WEBHOOK|DSN|TOPIC", re.I)
+    r"TOKEN|KEY|SECRET|PASS|PWD|INVITE|CREDENTIAL|AUTH|SALT|SESSION|COOKIE|PRIVATE|UUID|HASH|MANIFEST|WEBHOOK|DSN|TOPIC"
+    r"|(?:^|_)(?:PIN|OTP|CODE|SEED)(?:_|$)", re.I)
 SECRET_FILE = re.compile(
     r"(?:^|/)(?:[\w.-]*\.env[*?]*|\.env\.[\w.*?-]+|\.netrc|\.pgpass|\.credentials\.json|auth\.json|secrets\.ya?ml"
     r"|id_(?:rsa|ecdsa|ed25519))$")
@@ -32,20 +33,28 @@ HARMLESS = re.compile(r"|true|false|yes|no|on|off|-?\d{1,6}(?:\.\d+)?|[~.]{0,2}/
 
 
 def looks_secret(value):
-    """A login inside an address, or a long run that mixes letters and digits."""
+    """An address with a login or a query in it, or a long run that mixes letters and digits."""
     runs = re.findall(r"[A-Za-z0-9_+-]{16,}", value)
-    return bool(re.search(r"://[^/\s]*@", value)) or any(re.search(r"\d", r) and re.search(r"[A-Za-z]", r) for r in runs)
+    return bool(re.search(r"://[^/\s]*@|[?&][^=\s]+=", value)) or any(re.search(r"\d", r) and re.search(r"[A-Za-z]", r) for r in runs)
 
 
 def show(text, names):
-    """The lines to print. What isn't NAME=value, such as the rest of a value over several lines, is left out."""
+    """The lines to print. What isn't NAME=value is left out, and so is the rest of a value over several lines."""
+    inside = ""  # the quote such a value began with
     for line in text.splitlines():
+        if inside:
+            inside = "" if re.search(r"(?<!\\)" + inside, line) else inside
+            continue
         found = re.match(r"\s*(?:export\s+)?(%s)\s*=(.*)$" % NAME, line)
-        if not found or (names and found[1] not in names):
+        if not found:
             continue
         name, value = found[1], found[2].strip()
+        if value[:1] in ("'", '"') and not re.search(r"(?<!\\)" + value[0], value[1:]):
+            inside = value[0]
         bare = value.strip("'\"")
-        hidden = SECRET_NAME.search(name) or looks_secret(bare) or not (names or HARMLESS.fullmatch(bare))
+        hidden = inside or SECRET_NAME.search(name) or looks_secret(bare) or not (names or HARMLESS.fullmatch(bare))
+        if names and name not in names:
+            continue
         yield "%s=%s" % (name, "(hidden, %d characters)" % len(bare) if hidden and bare else value)
 
 
@@ -60,6 +69,8 @@ GREPS = set("grep egrep fgrep zgrep rg ugrep ag".split())
 WRAPPERS = set("ssh sudo doas su env nice ionice timeout time command exec nohup stdbuf bash sh zsh fish dash eval docker podman "
                "kubectl systemd-run heavy-job xargs builtin".split())
 SHELLS = set("ssh sudo su bash sh zsh fish dash".split())  # what runs a script it reads
+# The variables a grep can show whole: the guard doesn't see their value, so only what never is a secret.
+PLAIN_NAME = re.compile(r"TZ|P?[UG]ID|LANG|LANGUAGE|PORT|COMPOSE_PROFILES|\w+_(?:DIR|PATH|PORT|ENABLED|VERSION|LANGUAGE|COUNTRY)")
 KEYWORDS = set("if then else elif do while until ! { (".split())
 
 
@@ -172,22 +183,28 @@ def is_secret(path):
 def names_only(program, args):
     """Whether what this program prints of a .env has no values in it."""
     text = " ".join(args)
-    short = "".join(a[1:] for a in args if re.fullmatch(r"-[A-Za-z]+", a))
+    # The one-letter options, up to one that takes a value: in -ecl, cl is a pattern.
+    short = "".join(re.match(r"-([A-Za-z]*?)(?:[efmABCdD].*|\d.*)?$", a)[1] for a in args if re.match(r"-[A-Za-z]+\d*$", a))
     if program in GREPS:
-        if re.search("[cqlL]", short) or re.search(r"--(count|quiet|silent|files-with)", text):
+        if re.search("[cql]" if program == "rg" else "[cqlL]", short) or re.search(r"--(count|quiet|silent|files-with)", text):
             return True
+        if "v" in short or re.search(r"(^| )(-\w*[ABC]|-\d|--(context|after|before|invert|regexp|file)|-\w*f)", text) or len(
+                [a for a in args if re.match(r"-[A-Za-z]*e", a)]) > 1:
+            return False
         pattern = next((a for a in args if not a.startswith("-")), "")
-        if "o" in short and re.search(r"[\]*+\w)]=?$", pattern) and not re.search(r"\.[*+]|\[\^|=.", pattern):
+        # With -o, a pattern held to the start of the line that can't reach past the =.
+        if "o" in short and re.fullmatch(r"\^(?:\w|\\?[()+?|]|\*|\[[\w-]+\])+=?", pattern) and "|" not in re.sub(r"\([^()]*\)", "", pattern):
             return True
         plain = re.fullmatch(r"\^\\?\(?([A-Za-z0-9_|\\]+)\\?\)?=(?:\.\*)?", pattern)
-        return bool(plain) and not SECRET_NAME.search(plain[1]) and not re.search("[vABC]", short)
+        return bool(plain) and all(map(PLAIN_NAME.fullmatch, re.split(r"\\?\|", plain[1].rstrip("\\"))))
     if program == "cut":
         return bool(re.search(r"-d ?=", text) and re.search(r"-f ?1(?![\d,-])", text))
     if program in ("sed", "gsed"):
         one = re.search(r"(?:^| )s(\W)\^(%s)=\1\1p(?: |$)" % NAME, text)
         return bool("i" in short or "--in-place" in text or re.search(r"s(\W)=\.\*\$?\1", text)
-                    or (one and "n" in short and not SECRET_NAME.search(one[2])))
+                    or (one and "n" in short and PLAIN_NAME.fullmatch(one[2])))
     if program in ("awk", "gawk", "mawk"):
+        text = re.sub(r"length\(\$\d\)", "", text)
         return bool(re.search(r"-F ?=", text) and re.search(r"print \$1\b", text)
                     and not re.search(r"\$(0|[2-9]|NF)|print *[};]", text))
     return False
@@ -200,12 +217,14 @@ def stage_prints(words, reads, documents, tainted):
             return False
         words = words[1:]
     if not words:
-        return False
+        return any(map(is_secret, reads))  # $(<FILE)
     program = os.path.basename(words[0])
     if program in ("echo", "printf"):
         return any(prints(sub) for word in words for sub in word.subs)
     if program in WRAPPERS:
         if any(prints(word) for word in words[1:] if re.search(r"\s", word)):
+            return True
+        if program == "xargs" and tainted and (all(a.startswith("-") for a in words[1:]) or {"echo", "printf"} & set(words)):
             return True
         if program in SHELLS and any(prints(text) for text in documents):
             return True
@@ -219,7 +238,7 @@ def stage_prints(words, reads, documents, tainted):
         return False
     args = words[1:]
     files = [a for a in args if not a.startswith("-")]
-    if program in PATTERN_FIRST and not any(re.match(r"-[A-Za-z]*[ef]$|--(regexp|file|expression)", a) for a in args):
+    if program in PATTERN_FIRST and not any(re.match(r"-[A-Za-z]*[ef]|--(regexp|file|expression)", a) for a in args):
         files = files[1:]
     streams = [sub for a in files + reads if a.startswith("<()") for sub in a.subs]  # <(cat FILE)
     return (tainted or any(map(is_secret, files + reads)) or any(map(prints, streams))) and not names_only(program, args)

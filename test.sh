@@ -723,12 +723,18 @@ mkdir -p "$home/.claude" "$home/.claude-second"
 echo '{}' >"$home/.claude-second/.claude.json"
 echo '{"theme": "dark", "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [{"type": "command", "command": "mine"}]}]}}' >"$home/.claude/settings.json"
 chmod 600 "$home/.claude/settings.json"
+echo theirs >"$home/other"
+ln -s "$home/other" "$home/.claude/settings.json.new"
+touch "$home/.claude-second/settings.json"
+chmod 640 "$home/.claude-second/settings.json"
 check "show-env: installs" run "$copy/guardrails/install" full
 settings=$(cat "$home/.claude/settings.json")
 check "show-env: the machine's own hook stays" json_is "$home/.claude/settings.json" hooks.PreToolUse.0.hooks.0.command '"mine"'
 check "show-env: and the guard goes beside it" json_is "$home/.claude/settings.json" hooks.PreToolUse.1.hooks.0.command "\"$home/.local/bin/show-env --guard\""
 check "show-env: every account gets it" json_is "$home/.claude-second/settings.json" hooks.PreToolUse.0.matcher '"Bash|Read"'
 check "show-env: the settings keep their mode" mode_is "$home/.claude/settings.json" 600
+check "show-env: empty ones too" mode_is "$home/.claude-second/settings.json" 640
+check "show-env: a link beside them isn't followed" grep -qx theirs "$home/other"
 run "$copy/guardrails/install" full
 check "show-env: a second time changes nothing" [ "$settings" = "$(cat "$home/.claude/settings.json")" ]
 guard="$copy/guardrails/show-env"
@@ -749,9 +755,9 @@ for line in open(cases):
 sys.exit(1 if wrong or not seen else 0)
 EOF
 check "show-env: every case in show-env.cases" run python3 -I "$tmp/cases.py" "$guard" "$copy/guardrails/show-env.cases"
-reads() { echo "{\"tool_name\": \"Read\", \"tool_input\": {\"file_path\": \"$1\"}}" | "$guard" --guard 2>/dev/null; }
-check "show-env: reading a .env as a file is refused" refuses reads /srv/app/.env
-check "show-env: its example can be read" reads /srv/app/.env.example
+reads() { [ "$(echo "{\"tool_name\": \"Read\", \"tool_input\": {\"file_path\": \"$2\"}}" | "$guard" --guard 2>/dev/null; echo $?)" = "$1" ]; }
+check "show-env: reading a .env as a file is refused" reads 2 /srv/app/.env
+check "show-env: its example can be read" reads 0 /srv/app/.env.example
 check "show-env: a call it can't read stops nothing" [ "$(echo nonsense | "$guard" --guard 2>/dev/null; echo $?)" = 1 ]
 cat >"$tmp/a.env" <<'EOF'
 # note
@@ -764,13 +770,18 @@ FEED=https://me:pw@example.com/feed
 ODD=q8Zr71LmPq02XvTy
 EMPTY_KEY=
 TEXT="first
-second secret line"
+second secret line
+THIRD=1
+last"
+DOOR_PIN=482901
+CALENDAR=https://example.com/c?id=abc
+LAST_DIR=/srv/last
 EOF
 run "$guard" "$tmp/a.env" >/dev/null
-check "show-env: what is harmless is shown" [ "$(grep -v hidden "$out" | tr '\n' ' ')" = "DATA_DIR=/srv/data PORT=8080 EMPTY_KEY= " ]
+check "show-env: what is harmless is shown" [ "$(grep -v hidden "$out" | tr '\n' ' ')" = "DATA_DIR=/srv/data PORT=8080 EMPTY_KEY= LAST_DIR=/srv/last " ]
 check "show-env: the rest is hidden, with its length" grep -qx 'API_TOKEN=(hidden, 6 characters)' "$out"
-check "show-env: no line without a name" lines_matching 0 'second' "$out"
-run "$guard" "$tmp/a.env" TZ API_TOKEN FRIENDS_INVITE_PAGE FEED ODD
+check "show-env: no line without a name" lines_matching 0 'second\|THIRD' "$out"
+run "$guard" "$tmp/a.env" TZ API_TOKEN FRIENDS_INVITE_PAGE FEED ODD TEXT DOOR_PIN CALENDAR
 check "show-env: a variable by its name, unless it looks like a secret" [ "$(grep -v hidden "$out")" = "TZ=Europe/Paris" ]
 check "show-env: from another command" [ "$("$guard" - PORT <"$tmp/a.env")" = "PORT=8080" ]
 

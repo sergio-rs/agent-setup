@@ -65,4 +65,21 @@ no	grep TS_ <(ssh box "cat server/.env")
 ok	grep -oE "^(BACKUP|RESTIC)[A-Z_]*=" .env
 ok	grep -oE "^(COMPOSE_PROFILES|HOMESERVER_MODULES|MODULES|TS_TAILNET|MEDIA_LANGUAGE|LONGER_NAME)" .env
 no	grep -oE "^(COMPOSE_PROFILES|HOMESERVER_MODULES|TS_TAILNET|KAVITA_API_KEY|MEDIA_LANGUAGE)=.{0,3}" .env
+no	grep '^DATABASE_URL=' .env
+no	grep -A1 '^TZ=' .env
+no	grep -A 1 '^TZ=' .env
+no	grep -oE '[A-Za-z0-9_]+' .env
+no	grep -oE '^TZ|[a-z]+' .env
+no	grep -e '^TZ=' -e TOKEN .env
+no	grep -ecl .env
+no	rg -L TOKEN .env
+no	cat .env | xargs
+no	cat .env | xargs -n1 echo
+no	echo "$(<.env)"
+no	awk -F= '{print $1,length($2),$2}' .env
+ok	rg -c TOKEN .env
+ok	export $(grep -v '^#' .env | xargs)
+ok	cut -d= -f1 .env | xargs
+ok	awk -F= '{print $1,length($2)}' .env
+ok	grep '^MEDIA_DIR\|^TZ=' .env.example
 ok	

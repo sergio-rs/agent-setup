@@ -98,7 +98,7 @@ if wants show-env; then
   while IFS= read -r account <&3; do
     # Beside the hooks that are there; a second time changes nothing.
     python3 -I - "$account/settings.json" "$HOME/.local/bin/show-env" <<'EOF'
-import json, os, shlex, sys
+import json, os, shlex, sys, tempfile
 
 path, command = sys.argv[1], shlex.quote(sys.argv[2]) + " --guard"
 try:
@@ -111,11 +111,12 @@ before = settings.setdefault("hooks", {}).setdefault("PreToolUse", [])
 if not any(hook.get("command") == command for entry in before for hook in entry.get("hooks", [])):
     before.append({"matcher": "Bash|Read", "hooks": [{"type": "command", "command": command, "timeout": 10}]})
     path = os.path.realpath(path)
-    with open(path + ".new", "w") as file:
+    made, new = tempfile.mkstemp(dir=os.path.dirname(path))
+    with os.fdopen(made, "w") as file:
         file.write(json.dumps(settings, indent=2, ensure_ascii=False) + "\n")
-    if text:
-        os.chmod(path + ".new", os.stat(path).st_mode & 0o777)
-    os.replace(path + ".new", path)
+    if os.path.exists(path):
+        os.chmod(new, os.stat(path).st_mode & 0o777)
+    os.replace(new, path)
 EOF
     echo "~${account#"$HOME"}: printing a secrets file is refused; show-env FILE shows one without them"
   done 3< <(claude_accounts)
