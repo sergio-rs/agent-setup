@@ -88,7 +88,7 @@ these.
 | A new branch with no commit of its own, pushed from the wrong folder | `pre-push` | `ALLOW_EMPTY_BRANCH=1` |
 | A private word, such as a name or a hostname, in a public repo | `pre-push`, against a list kept only on the machine | Allow the word in `public-repos` |
 | A secret in a commit | `pre-commit`, with [gitleaks](https://github.com/gitleaks/gitleaks) | `SKIP_GITLEAKS=1`, or `git config hooks.skipGitleaks true` for a repo |
-| A secrets file, such as a `.env`, printed into a conversation, also over `ssh` (Claude Code only) | A hook on its commands. [`show-env`](guardrails/show-env)` FILE` shows one with the secrets hidden | `ALLOW_SECRETS=1` |
+| A secrets file, such as a `.env`, printed into a conversation, also over `ssh` | A hook in each assistant. [`show-env`](guardrails/show-env)` FILE` shows one with the secrets hidden | `ALLOW_SECRETS=1` |
 | A commit that credits an AI | `commit-msg` | Leave it out of the profile |
 | A privileged container, which can take the machine's screen | `docker`, a script before the real one | `ALLOW_PRIVILEGED=1` |
 | Agents that eat all the memory (Linux) | A cap of 20 GB for all of T3 Code's together | Change `guardrails/t3-memory.conf` |
@@ -124,7 +124,7 @@ It works the same with any of the four assistants:
 |---|---|---|---|---|
 | Rules and skills | yes | yes | yes | yes |
 | Git hooks and the other guardrails | yes | yes | yes | yes |
-| The stop to printed secrets | yes | no | no | no |
+| The stop to printed secrets | yes | once trusted: run `codex`, `/hooks` | yes | yes |
 | Settings and plugins of its own | `claude/` | none needed | none needed | none needed |
 
 Another assistant gets the skills too if it reads `~/.agents/skills`; for the rules, point it to

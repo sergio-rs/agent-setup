@@ -3,7 +3,7 @@
 
   show-env FILE [NAME...]            each NAME=value, or only those; a value that may be a secret is hidden
   ssh HOST 'cat FILE' | show-env     the same for a file on another machine
-  show-env --guard                   the hook: Claude Code gives it each command and file read before it happens
+  show-env --guard                   the hook: an assistant gives it each command and file read before it happens
 
 A value is shown when it is plainly harmless: a number, yes or no, a path. Name a variable to see another kind of
 value; one that looks like a secret, by its name or by itself, stays hidden even then.
@@ -299,12 +299,17 @@ If the user agreed to see it: ALLOW_SECRETS=1 before the command that prints it.
 def guard():
     try:
         call = json.load(sys.stdin)
-        given = call.get("tool_input") or {}
-        command, path = given.get("command"), given.get("file_path") or given.get("path")
+        antigravity = call.get("toolCall")
+        given = (antigravity or {}).get("args") or call.get("tool_input") or {}
+        command = given.get("command") or given.get("CommandLine")
+        path = given.get("file_path") or given.get("path") or given.get("Path")
         refused = prints(command) if isinstance(command, str) else isinstance(path, str) and is_secret(path)
     except Exception as error:  # a fault here must not stop every command
         print("show-env --guard: not checked, %s" % type(error).__name__, file=sys.stderr)
         return 1
+    if refused and antigravity:  # it takes the answer from the output, and only with exit 0
+        print(json.dumps({"decision": "deny", "reason": REFUSED}))
+        return 0
     if refused:
         print(REFUSED, file=sys.stderr)
         return 2
