@@ -48,7 +48,7 @@ until I say so. It is all in [`t3/`](t3), and `t3/install` sets it up.
 
 In the desktop app, up to three panels one over another, such as the subagents over the linked pull
 requests. Each has tabs of its own, and a tab can be dragged to another panel or to the lower part of one
-to split it. **Overview**, in the panel's **+** menu, opens the subagents and the pull requests that way.
+to split it. **Overview**, in the panel's **+** menu, opens the linked pull requests over the subagents.
 
 It is a small [patch](t3/split-panel/split-panel.patch) that your machine puts on T3's own source and builds,
 for T3's **View → Use Custom Frontend…**. Unofficial: T3 Tools has nothing to do with it. That page runs with

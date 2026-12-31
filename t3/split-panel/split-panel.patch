@@ -1,5 +1,5 @@
 diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
-index 73e97249d9b54a840be972154152adc22e6f5556..4319aaafd35a49ae00c6a77a9aaed9a09bbaafdd 100644
+index 73e97249d9b54a840be972154152adc22e6f5556..5b02f26b10065b20d696f4d000b31299e7c536bf 100644
 --- a/apps/web/src/components/RightPanelTabs.tsx
 +++ b/apps/web/src/components/RightPanelTabs.tsx
 @@ -42,6 +42,7 @@ import {
@@ -14,7 +14,7 @@ index 73e97249d9b54a840be972154152adc22e6f5556..4319aaafd35a49ae00c6a77a9aaed9a0
    onAddPullRequest: () => void;
    onAddPullRequests: () => void;
    onAddDevice: () => void;
-+  /** Opens the subagents over the linked items, or the one of them there is. */
++  /** Opens the linked items over the subagents, or the one of them there is. */
 +  onAddOverview?: (() => void) | undefined;
    /** Absent where subagents are not offered (e.g. non-thread pages). */
    onAddSubagents?: (() => void) | undefined;
@@ -53,7 +53,7 @@ index 73e97249d9b54a840be972154152adc22e6f5556..4319aaafd35a49ae00c6a77a9aaed9a0
 +      ? [
 +          {
 +            label: msg("Overview"),
-+            description: msg("The subagents, and under them the linked items."),
++            description: msg("The linked items, and under them the subagents."),
 +            icon: LayoutListIcon,
 +            shortcut: "O",
 +            available: true,
@@ -231,7 +231,7 @@ index 73e97249d9b54a840be972154152adc22e6f5556..4319aaafd35a49ae00c6a77a9aaed9a0
  }
 diff --git a/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx b/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..b3eb4880b31e8b553e515fb6dc0013d69693e7c0
+index 0000000000000000000000000000000000000000..7d17dad125be7b4a184011d8061ed99bedb52f80
 --- /dev/null
 +++ b/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx
 @@ -0,0 +1,333 @@
@@ -544,8 +544,8 @@ index 0000000000000000000000000000000000000000..b3eb4880b31e8b553e515fb6dc0013d6
 +  };
 +  await openMenu();
 +  const expected = [
-+    { tabs: ["diff", "subagents"], shows: "subagents" },
-+    { tabs: ["pull-requests"], shows: "pull-requests" },
++    { tabs: ["diff", "pull-requests"], shows: "pull-requests" },
++    { tabs: ["subagents"], shows: "subagents" },
 +  ];
 +  await vi.waitFor(() => expect(panes()).toEqual(expected));
 +  await page.screenshot({ path: "split-overview.png" });
@@ -565,7 +565,7 @@ index 0000000000000000000000000000000000000000..b3eb4880b31e8b553e515fb6dc0013d6
 +  store().show(threadRef);
 +  await page.getByRole("button", { name: /Overview/ }).click();
 +  await vi.waitFor(() =>
-+    expect(panes().map((pane) => pane.shows)).toEqual(["subagents", "pull-requests"]),
++    expect(panes().map((pane) => pane.shows)).toEqual(["pull-requests", "subagents"]),
 +  );
 +});
 diff --git a/apps/web/src/components/chat/ChatRightPanel.tsx b/apps/web/src/components/chat/ChatRightPanel.tsx
@@ -1001,7 +1001,7 @@ index 5579c7822a6f6c0727316401440d4f3ccc3ea8ee..20c54dbbf816cf506246b90485a624aa
              props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined
 diff --git a/apps/web/src/components/chat/rightPanelPanes.logic.test.ts b/apps/web/src/components/chat/rightPanelPanes.logic.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..2244f6834ae463d125bb046624dc9ba9e6e1c46c
+index 0000000000000000000000000000000000000000..5c832f8efcf97a0d3bab881d38dc4e5f3c70f5ab
 --- /dev/null
 +++ b/apps/web/src/components/chat/rightPanelPanes.logic.test.ts
 @@ -0,0 +1,193 @@
@@ -1162,45 +1162,45 @@ index 0000000000000000000000000000000000000000..2244f6834ae463d125bb046624dc9ba9
 +  expect(at(900, 400)).toBe(null);
 +});
 +
-+it("puts the subagents over the linked items, whatever was open", () => {
++it("puts the linked items over the subagents, whatever was open", () => {
 +  const S = "subagents";
 +  const L = "pull-requests";
 +  const panes = (layout: RightPanelLayout) =>
 +    layout.panes.map(({ surfaceIds, activeId, share }) => [surfaceIds, activeId, share]);
-+  const open = { surfaceIds: ["a", L, S], activeId: S };
++  const open = { surfaceIds: ["a", S, L], activeId: L };
 +  expect(panes(overview(null, open, "first", "new", 0.6))).toEqual([
-+    [["a", S], S, 1],
-+    [[L], L, 0.6],
++    [["a", L], L, 1],
++    [[S], S, 0.6],
 +  ]);
 +  // The other way round, and each alone in its pane
 +  const swapped: RightPanelLayout = {
 +    panes: [
-+      { id: "top", surfaceIds: [L], activeId: L, share: 0.5 },
-+      { id: "low", surfaceIds: [S], activeId: S, share: 0.5 },
++      { id: "top", surfaceIds: [S], activeId: S, share: 0.5 },
++      { id: "low", surfaceIds: [L], activeId: L, share: 0.5 },
 +    ],
 +    focusedId: "low",
 +  };
 +  expect(panes(overview(swapped, open, "first", "new", 0.4))).toEqual([
-+    [[S], S, 0.5],
-+    [[L], L, 0.4],
++    [[L], L, 0.5],
++    [[S], S, 0.4],
 +  ]);
 +  const three: RightPanelLayout = {
 +    panes: [
 +      { id: "top", surfaceIds: ["a", "b"], activeId: "a", share: 0.4 },
 +      { id: "low", surfaceIds: ["c"], activeId: "c", share: 0.3 },
-+      { id: "lowest", surfaceIds: [S, "d", L], activeId: L, share: 0.3 },
++      { id: "lowest", surfaceIds: [L, "d", S], activeId: S, share: 0.3 },
 +    ],
 +    focusedId: "lowest",
 +  };
 +  expect(panes(overview(three, open, "first", "new", 0.6))).toEqual([
-+    [["a", "b", S], S, 0.4],
-+    [["c", L], L, 0.3],
++    [["a", "b", L], L, 0.4],
++    [["c", S], S, 0.3],
 +    [["d"], "d", 0.3],
 +  ]);
 +});
 diff --git a/apps/web/src/components/chat/rightPanelPanes.logic.ts b/apps/web/src/components/chat/rightPanelPanes.logic.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..dd04199c02b3b71339a9596ed08bb64e4dedd516
+index 0000000000000000000000000000000000000000..c48fefce906f43d057388d3d8effe1bc59a086c8
 --- /dev/null
 +++ b/apps/web/src/components/chat/rightPanelPanes.logic.ts
 @@ -0,0 +1,319 @@
@@ -1373,7 +1373,7 @@ index 0000000000000000000000000000000000000000..dd04199c02b3b71339a9596ed08bb64e
 +}
 +
 +/**
-+ * The subagents at the top and the linked items right under them. Both tabs must be open. The other tabs
++ * The linked items at the top and the subagents right under them. Both tabs must be open. The other tabs
 + * stay in their panes, behind these two.
 + */
 +export function overview(
@@ -1393,11 +1393,11 @@ index 0000000000000000000000000000000000000000..dd04199c02b3b71339a9596ed08bb64e
 +  const others = rest.map((pane) => take(pane, lists)).filter((pane) => pane.surfaceIds.length > 0);
 +  const under = withList(
 +    lower ?? { id: lowerId, surfaceIds: [], activeId: null, share },
-+    "pull-requests",
++    "subagents",
 +  );
 +  return {
 +    panes: [
-+      withList(top!, "subagents"),
++      withList(top!, "pull-requests"),
 +      others.length === 0 ? { ...under, share } : under,
 +      ...others,
 +    ],
@@ -1525,7 +1525,7 @@ index 0000000000000000000000000000000000000000..dd04199c02b3b71339a9596ed08bb64e
 +}
 diff --git a/apps/web/src/components/chat/rightPanelPanes.ts b/apps/web/src/components/chat/rightPanelPanes.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..ef69e95224077018b62ebb6b3890ae53dbb1caf3
+index 0000000000000000000000000000000000000000..22b7fb70a6ab9d4574df2541f7323e1479504fde
 --- /dev/null
 +++ b/apps/web/src/components/chat/rightPanelPanes.ts
 @@ -0,0 +1,183 @@
@@ -1561,7 +1561,7 @@ index 0000000000000000000000000000000000000000..ef69e95224077018b62ebb6b3890ae53
 + */
 +export const useRightPanelPanesStore = create<{
 +  layouts: Record<string, RightPanelLayout>;
-+  /** The height last given to the linked items under the subagents, for the next overview. */
++  /** The height last given to the subagents under the linked items, for the next overview. */
 +  overviewShare: number;
 +}>()(
 +  persist(() => ({ layouts: {} as Record<string, RightPanelLayout>, overviewShare: 0.5 }), {
@@ -1671,7 +1671,7 @@ index 0000000000000000000000000000000000000000..ef69e95224077018b62ebb6b3890ae53
 +  const next = resizePane(layout, paneId, share);
 +  setLayout(scopedThreadKey(ref), next);
 +  const [top, lower, third] = next.panes;
-+  if (!third && lower && top?.activeId === "subagents" && lower.activeId === "pull-requests")
++  if (!third && lower && top?.activeId === "pull-requests" && lower.activeId === "subagents")
 +    useRightPanelPanesStore.setState({ overviewShare: lower.share });
 +}
 +
@@ -1686,7 +1686,7 @@ index 0000000000000000000000000000000000000000..ef69e95224077018b62ebb6b3890ae53
 +    scopedThreadKey(ref),
 +    overview(layout, tabs, FIRST_PANE_ID, unusedPaneId(layout), overviewShare),
 +  );
-+  useRightPanelStore.getState().revealSurface(ref, "subagents");
++  useRightPanelStore.getState().revealSurface(ref, "pull-requests");
 +}
 +
 +/** Moves open tabs to a pane, before `beforeId` or last. */
