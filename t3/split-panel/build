@@ -37,21 +37,18 @@ limited() {
   fi
 }
 
-find_app() {
+find_app() { # its full path
   local app
   if [[ -n ${T3_APP:-} ]]; then
-    app=$T3_APP
-    [[ -e $app ]] && echo "$app"
-    return
-  fi
-  if [[ $(uname) == Darwin ]]; then
-    set -- "/Applications/T3 Code (Nightly).app" "$HOME/Applications/T3 Code (Nightly).app" \
-      "/Applications/T3 Code.app" "$HOME/Applications/T3 Code.app"
+    set -- "$T3_APP"
+  elif [[ $(uname) == Darwin ]]; then
+    set -- "$HOME/Applications/T3 Code (Nightly).app" "/Applications/T3 Code (Nightly).app" \
+      "$HOME/Applications/T3 Code.app" "/Applications/T3 Code.app"
   else
     set -- "$HOME"/Applications/T3-Code*.AppImage
   fi
   for app in "$@"; do
-    if [[ -e $app ]]; then echo "$app"; return; fi
+    if [[ -e $app ]]; then echo "$(cd "$(dirname "$app")" && pwd)/$(basename "$app")"; return; fi
   done
   return 1
 }
@@ -68,20 +65,27 @@ version_of() { # version_of APP
   rm -rf "${dir:?}"
 }
 
-# The source as the last build left it, so that edits made there since are never thrown away
-source_tree() { git -C "$source" add -A && git -C "$source" write-tree; }
+# The source as the last build left it, so that edits made there since are never thrown away. Read through a
+# copy of the index: the real one may hold conflicts someone is settling.
+source_tree() {
+  local index="$home/index" tree
+  cp "$source/.git/index" "$index"
+  tree="$(export GIT_INDEX_FILE="$index"; git -C "$source" add -A && git -C "$source" write-tree)" || return
+  rm "${home:?}/index"
+  echo "$tree"
+}
 edited() { [[ -f $home/applied && $(source_tree) != "$(cat "$home/applied")" ]]; }
 
-take_lock() {
-  local pid
-  if ! mkdir "$home/lock" 2>/dev/null; then
-    pid="$(cat "$home/lock/pid" 2>/dev/null || true)"
-    if [[ -z $pid ]] || kill -0 "$pid" 2>/dev/null; then fail "Another build is running."; fi
-    rm -rf "${home:?}/lock" # its build died
-    mkdir "$home/lock" 2>/dev/null || fail "Another build is running."
+take_lock() { # a link that names the process: made in one go, so it's never half there
+  local lock="$home/lock" pid
+  if ! ln -s "$$" "$lock" 2>/dev/null; then
+    pid="$(readlink "$lock" || true)"
+    # Its build died, perhaps before a restart that gave the number to something else
+    if ps -p "${pid:-0}" -o args= 2>/dev/null | grep -qE 'split-panel'; then fail "Another build is running."; fi
+    rm -f "${home:?}/lock"
+    ln -s "$$" "$lock" 2>/dev/null || fail "Another build is running."
   fi
-  echo $$ >"$home/lock/pid"
-  trap 'rm -rf "${home:?}/lock"' EXIT
+  trap 'rm -f "${home:?}/lock"' EXIT
 }
 
 apply_patch() {
@@ -97,6 +101,7 @@ Then settle the conflicts, run: t3-split-panel --save, and build again."
 save() {
   [[ -d $source/.git ]] || fail "There is no source yet: build first."
   if git -C "$source" grep -qE '^(<<<<<<<|>>>>>>>) '; then fail "There are conflicts left in $source."; fi
+  git -C "$source" add -A
   source_tree >"$home/applied.new"
   git -C "$source" diff --cached --full-index --binary HEAD >"$home/patch.new"
   [[ -s $home/patch.new ]] || fail "The source in $source has no change to save."
@@ -122,7 +127,8 @@ build() {
 
   echo "T3 $version"
   command -v vp >/dev/null || fail "Vite+ is missing, which T3 builds with: https://viteplus.dev/guide/"
-  [[ $(df -Pk "$home" | awk 'NR == 2 { print $4 }') -ge 3000000 ]] || fail "Less than 3 GB free on the disk."
+  command -v rsync >/dev/null || fail "rsync is missing."
+  [[ $(df -Pk "$home" | awk 'NR == 2 { print $4 }') -ge 4000000 ]] || fail "Less than 4 GB free on the disk."
   if [[ ! -d $source/.git ]]; then
     git init -q "$source"
     git -C "$source" remote add origin "$repo"
@@ -133,6 +139,7 @@ build() {
 
   # Without a branch or tag of its own, so git clears the older releases by itself
   step "Downloading its source" git fetch --depth 1 --no-tags --filter=blob:none origin "refs/tags/v$version"
+  rm -f "${home:?}/applied" # what follows is no edit, though it stops halfway
   step "Opening it" git checkout -q -f --detach FETCH_HEAD
   echo "Adding the split panel..."
   apply_patch
@@ -142,7 +149,7 @@ build() {
     --filter @t3tools/monorepo --filter '@t3tools/oxlint-plugin-t3code...' --filter '@t3tools/web...'
   set --
   while IFS= read -r file; do
-    case $file in *.browser.test.*) ;; *.ts | *.tsx) set -- "$@" "$file" ;; esac
+    case $file in *.browser.test.*) ;; *.ts | *.tsx) set -- ${1+"$@"} "$file" ;; esac
   done < <(git diff --cached --name-only --diff-filter=d HEAD)
   step "Checking the code" limited vp exec effect-tsgo vp check "$@"
   cd apps/web

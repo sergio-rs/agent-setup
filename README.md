@@ -52,7 +52,7 @@ to split it.
 
 It is a small [patch](t3/split-panel/split-panel.patch) that your machine puts on T3's own source and builds,
 for T3's **View → Use Custom Frontend…**. Unofficial: T3 Tools has nothing to do with it. That page runs with
-T3's permissions, so read the patch first. It needs [Vite+](https://viteplus.dev/guide/), `rsync` and 3 GB
+T3's permissions, so read the patch first. It needs [Vite+](https://viteplus.dev/guide/), `rsync` and 4 GB
 of disk, on Linux (the AppImage) or macOS:
 
 ```console

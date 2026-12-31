@@ -28,7 +28,7 @@ if [[ ${1:-} == --remove ]]; then
   rm -f "${plist:?}" "${units:?}/${label:?}.path" "${units:?}/${label:?}.service"
   if [[ -L $link ]]; then rm "${link:?}"; fi
   if [[ ! $mac ]]; then systemctl --user daemon-reload; fi
-  echo "Removed. In T3: View, Restore Bundled Frontend. Then delete ${home/#$HOME/~}, about 3 GB."
+  echo "Removed. In T3: View, Restore Bundled Frontend. Then delete ${home/#$HOME/~}, about 4 GB."
   exit
 elif [[ $# -gt 0 ]]; then
   echo "usage: $0 [--remove]" >&2

@@ -322,6 +322,7 @@ app_version() { # app_version APP VERSION
     chmod +x "$1"
   fi
 }
+conflicted() { [[ -n $(git -C "$1" ls-files --unmerged) ]]; }
 for system in Linux Darwin; do
   home="$tmp/home-split-$system"
   mkdir -p "$home"
@@ -329,7 +330,8 @@ for system in Linux Darwin; do
   app_version "$app" 1.0.0
   calls="$tmp/split-calls-$system"
   : >"$calls"
-  on() { run env HOME="$home" PATH="$sbin:$PATH" FAKE_UNAME="$system" CALLS="$calls" T3_APP="$app" T3_SPLIT_REPO="file://$t3src" T3_SPLIT_WAIT=0 "$@"; }
+  on() { run env HOME="$home" PATH="$sbin:$PATH" FAKE_UNAME="$system" CALLS="$calls" T3_SPLIT_REPO="file://$t3src" T3_SPLIT_WAIT=0 "$@"; }
+  on_near_app() { (cd "$(dirname "$app")" && on env "$@"); }
   page="$home/.local/share/t3-split-panel/frontend/index.html"
   command="$home/.local/bin/t3-split-panel"
   check "split-panel, $system: installs and builds" on "$split/install"
@@ -344,7 +346,11 @@ for system in Linux Darwin; do
     check "split-panel, $system: the watcher knows the app" grep -q "^PathChanged=$app\$" "$home/.config/systemd/user/t3-split-panel.path"
   fi
 
+  check "split-panel, $system: a relative T3_APP becomes a full path" on_near_app T3_APP="./$(basename "$app")" "$command" --app
+  check "split-panel, $system: the full path is right" grep -qxF "$app" "$out"
+
   app_version "$app" 1.1.0
+  ln -s 1 "$home/.local/share/t3-split-panel/lock" # a build that died; 1 is another process now
   check "split-panel, $system: an update is built" on "$command" --after-update
   check "split-panel, $system: with T3's change and this one" lines_matching 1 '^changed$' "$page"
   check "split-panel, $system: with this one too" grep -q '^split panel$' "$page"
@@ -364,6 +370,7 @@ for system in Linux Darwin; do
   check "split-panel, $system: --save refuses while there are conflicts" refuses on "$command" --save
   printf 'changed\nb\nc\nd\ne\nf\ng\nh\nanother split panel\n' >"$src/apps/web/panel.ts"
   check "split-panel, $system: edits of the source aren't thrown away" refuses on "$command"
+  check "split-panel, $system: nor the conflicts someone is settling" conflicted "$src"
   check "split-panel, $system: they are still there" grep -q '^another split panel$' "$src/apps/web/panel.ts"
   check "split-panel, $system: --save puts them in the patch" on "$command" --save
   check "split-panel, $system: and it builds with them" on "$command"
@@ -374,7 +381,9 @@ for system in Linux Darwin; do
   cp "$tmp/patch.before" "$split/split-panel.patch"
   check "split-panel, $system: --remove succeeds" on "$split/install" --remove
   check "split-panel, $system: the command is gone" absent "$command"
-  check "split-panel, $system: the watcher is gone" refuses_plain find "$home/Library/LaunchAgents/t3-split-panel.plist" "$home/.config/systemd/user/t3-split-panel.path"
+  for file in Library/LaunchAgents/t3-split-panel.plist .config/systemd/user/t3-split-panel.path .config/systemd/user/t3-split-panel.service; do
+    check "split-panel, $system: no $(basename "$file") is left" absent "$home/$file"
+  done
 done
 
 # guardrails/install, and the hooks doing their job on a real repository.
