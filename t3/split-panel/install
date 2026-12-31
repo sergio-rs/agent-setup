@@ -1,0 +1,94 @@
+#!/usr/bin/env bash
+# Install the split panel for T3 Code's desktop app, on Linux or macOS: the command t3-split-panel, a first
+# build, and a watcher that builds it again after each T3 update (systemd on Linux, launchd on macOS).
+#
+#   t3/split-panel/install            T3_APP=/path/to/it when T3 isn't in the usual place
+#   t3/split-panel/install --remove   takes the watcher and the command away
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+home="${HOME:?}/.local/share/t3-split-panel"
+link="$HOME/.local/bin/t3-split-panel"
+units="$HOME/.config/systemd/user"
+label=t3-split-panel
+plist="$HOME/Library/LaunchAgents/$label.plist"
+mac=""
+if [[ $(uname) == Darwin ]]; then mac=yes; fi
+
+stop_watching() {
+  if [[ $mac ]]; then
+    launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true
+  else
+    systemctl --user disable --now "$label.path" 2>/dev/null || true
+  fi
+}
+
+if [[ ${1:-} == --remove ]]; then
+  stop_watching
+  rm -f "${plist:?}" "${units:?}/${label:?}.path" "${units:?}/${label:?}.service"
+  if [[ -L $link ]]; then rm "${link:?}"; fi
+  if [[ ! $mac ]]; then systemctl --user daemon-reload; fi
+  echo "Removed. In T3: View, Restore Bundled Frontend. Then delete ${home/#$HOME/~}, about 4 GB."
+  exit
+elif [[ $# -gt 0 ]]; then
+  echo "usage: $0 [--remove]" >&2
+  exit 1
+fi
+
+if [[ -e $link && ! -L $link ]]; then echo "$link is a file of yours: move it first." >&2; exit 1; fi
+mkdir -p "$home" "$(dirname "$link")"
+ln -sfn "$here/build" "$link"
+"$here/build"
+app="$("$here/build" --app)"
+
+# The watcher starts with almost no PATH, so it gets this one
+if [[ $mac ]]; then
+  mkdir -p "$(dirname "$plist")"
+  # launchd can miss a change, so it also looks every hour; with nothing new that takes a moment
+  python3 - "$plist" "$label" "$here/build" "$app" "$PATH" "$home/launchd.log" <<'PY'
+import plistlib
+import sys
+
+path, label, build, app, search, log = sys.argv[1:]
+job = {
+    "Label": label,
+    "ProgramArguments": [build, "--after-update"],
+    "WatchPaths": [app, f"{app}/Contents/Info.plist"],
+    "StartInterval": 3600,
+    "ProcessType": "Background",
+    "EnvironmentVariables": {"PATH": search, "T3_APP": app},
+    "StandardOutPath": log,
+    "StandardErrorPath": log,
+}
+with open(path, "wb") as file:
+    plistlib.dump(job, file)
+PY
+  stop_watching
+  launchctl bootstrap "gui/$(id -u)" "$plist"
+else
+  mkdir -p "$units"
+  cat >"$units/$label.service" <<EOF
+[Unit]
+Description=Build the split panel for the T3 Code just installed
+
+[Service]
+Type=oneshot
+Nice=10
+Environment="PATH=$PATH" "T3_APP=$app"
+ExecStart="$here/build" --after-update
+EOF
+  cat >"$units/$label.path" <<EOF
+[Unit]
+Description=Watch for T3 Code updates
+
+[Path]
+PathChanged=$app
+
+[Install]
+WantedBy=default.target
+EOF
+  systemctl --user daemon-reload
+  systemctl --user enable "$label.path"
+  systemctl --user restart "$label.path"
+fi
+echo "It will be built again after each T3 update."
