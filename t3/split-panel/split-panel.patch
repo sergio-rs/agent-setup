@@ -1495,7 +1495,7 @@ index 0000000000000000000000000000000000000000..9b0fd123f767fa8753d9274df345d894
 +  else placeInPane(ref, surfaceIds, splitPane(ref, drop.paneId));
 +}
 diff --git a/apps/web/src/components/preview/PreviewPanelShell.tsx b/apps/web/src/components/preview/PreviewPanelShell.tsx
-index 9ec950105fa1a0583046794cae00b1db8d8ac98e..13495ca2a35200b072e4c561a2684feb10edeb4b 100644
+index 9ec950105fa1a0583046794cae00b1db8d8ac98e..f641cbcbbce1415785b8b8fb2b7e566b8a349380 100644
 --- a/apps/web/src/components/preview/PreviewPanelShell.tsx
 +++ b/apps/web/src/components/preview/PreviewPanelShell.tsx
 @@ -19,7 +19,7 @@ import { cn } from "~/lib/utils";
@@ -1507,6 +1507,26 @@ index 9ec950105fa1a0583046794cae00b1db8d8ac98e..13495ca2a35200b072e4c561a2684feb
  
  interface PreviewPanelShellProps {
    workspaceArea?: boolean;
+@@ -40,6 +40,19 @@ interface PreviewPanelShellProps {
+ }
+ 
+ export function PreviewPanelShell(props: PreviewPanelShellProps) {
++  // Part of a panel that has a width, a border and a focus area already.
++  if (props.mode === "pane") {
++    return (
++      <div
++        className="relative flex h-full min-h-0 w-full flex-col bg-background"
++        onMouseDown={props.onMouseDown}
++        onMouseUp={props.onMouseUp}
++      >
++        {props.children}
++      </div>
++    );
++  }
++
+   if (props.inlineSize) {
+     return <PreviewPanelShellFrame {...props} inlineSize={props.inlineSize} />;
+   }
 diff --git a/apps/web/src/lib/workspaceFocus.ts b/apps/web/src/lib/workspaceFocus.ts
 index 2960938c4d2a0954f0891c2228d6f3c758aefd91..471eb912f8c04fdfd0b6d08814fbd561ea396372 100644
 --- a/apps/web/src/lib/workspaceFocus.ts
