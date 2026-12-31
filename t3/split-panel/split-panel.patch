@@ -231,12 +231,13 @@ index 73e97249d9b54a840be972154152adc22e6f5556..5b02f26b10065b20d696f4d000b31299
  }
 diff --git a/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx b/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..7d17dad125be7b4a184011d8061ed99bedb52f80
+index 0000000000000000000000000000000000000000..a221869ab86eaceee1fedef945a137d51cd206a6
 --- /dev/null
 +++ b/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx
-@@ -0,0 +1,333 @@
+@@ -0,0 +1,370 @@
 +import "~/index.css";
 +
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 +import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
 +import { expect, it, vi } from "vite-plus/test";
 +import { page, userEvent } from "vite-plus/test/browser";
@@ -555,6 +556,10 @@ index 0000000000000000000000000000000000000000..7d17dad125be7b4a184011d8061ed99b
 +  await vi.waitFor(() => expect(panes()).toHaveLength(1));
 +  await openMenu();
 +  await vi.waitFor(() => expect(panes()).toEqual(expected));
++  // The keyboard goes to the top one.
++  expect(selectThreadRightPanelState(store().byThreadKey, threadRef).activeSurfaceId).toBe(
++    "pull-requests",
++  );
 +  const lower = document.querySelector<HTMLElement>("[data-right-panel-lower-pane]")!;
 +  expect(lower.style.height).toBe("40%");
 +});
@@ -563,9 +568,41 @@ index 0000000000000000000000000000000000000000..7d17dad125be7b4a184011d8061ed99b
 +  await using _view = await openPanel();
 +  store().closeSurfaces(threadRef, ["subagents", "pull-requests", "diff"]);
 +  store().show(threadRef);
-+  await page.getByRole("button", { name: /Overview/ }).click();
++  const choices = page.getByLabelText("Open a surface").getByRole("button");
++  await expect.element(choices.first()).toHaveTextContent(/^Overview/);
++  await choices.first().click();
 +  await vi.waitFor(() =>
 +    expect(panes().map((pane) => pane.shows)).toEqual(["pull-requests", "subagents"]),
++  );
++});
++
++it("keeps what a third half shows when the overview is opened from it", async () => {
++  await using _view = await openPanel();
++  store().closeSurface(threadRef, "pull-requests");
++  store().openTerminal(threadRef, "terminal-9");
++  const terminalId = selectThreadRightPanelState(store().byThreadKey, threadRef).activeSurfaceId!;
++  store().open(threadRef, "files");
++  store().revealSurface(threadRef, "diff");
++  const half = (id: string, share: number, activeId: string, ...others: string[]) => ({
++    id,
++    surfaceIds: [activeId, ...others],
++    activeId,
++    share,
++  });
++  const layout = {
++    panes: [
++      half("first", 0.4, terminalId),
++      half("pane-1", 0.3, "subagents"),
++      half("pane-2", 0.3, "diff", "files"),
++    ],
++    focusedId: "pane-2",
++  };
++  useRightPanelPanesStore.setState({ layouts: { [scopedThreadKey(threadRef)]: layout } });
++  await vi.waitFor(() => expect(panes()).toHaveLength(3));
++  await page.getByRole("button", { name: "Add panel surface" }).last().click();
++  await page.getByRole("menuitem", { name: /^Overview/ }).click();
++  await vi.waitFor(() =>
++    expect(panes().map((pane) => pane.shows)).toEqual(["pull-requests", "subagents", "diff"]),
 +  );
 +});
 diff --git a/apps/web/src/components/chat/ChatRightPanel.tsx b/apps/web/src/components/chat/ChatRightPanel.tsx
@@ -1001,10 +1038,10 @@ index 5579c7822a6f6c0727316401440d4f3ccc3ea8ee..20c54dbbf816cf506246b90485a624aa
              props.onOpenInMainView ? () => props.onOpenInMainView?.(surface) : undefined
 diff --git a/apps/web/src/components/chat/rightPanelPanes.logic.test.ts b/apps/web/src/components/chat/rightPanelPanes.logic.test.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..5c832f8efcf97a0d3bab881d38dc4e5f3c70f5ab
+index 0000000000000000000000000000000000000000..bf23a12095bf3dcddcbd401f2417eba7f8f67170
 --- /dev/null
 +++ b/apps/web/src/components/chat/rightPanelPanes.logic.test.ts
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,194 @@
 +import { expect, it } from "vite-plus/test";
 +
 +import {
@@ -1180,6 +1217,7 @@ index 0000000000000000000000000000000000000000..5c832f8efcf97a0d3bab881d38dc4e5f
 +    ],
 +    focusedId: "low",
 +  };
++  expect(overview(swapped, open, "first", "new", 0.4).focusedId).toBe("top");
 +  expect(panes(overview(swapped, open, "first", "new", 0.4))).toEqual([
 +    [[L], L, 0.5],
 +    [[S], S, 0.4],
@@ -1525,10 +1563,10 @@ index 0000000000000000000000000000000000000000..c48fefce906f43d057388d3d8effe1bc
 +}
 diff --git a/apps/web/src/components/chat/rightPanelPanes.ts b/apps/web/src/components/chat/rightPanelPanes.ts
 new file mode 100644
-index 0000000000000000000000000000000000000000..22b7fb70a6ab9d4574df2541f7323e1479504fde
+index 0000000000000000000000000000000000000000..13605b1349c753837458dfc5106a8dbebd84b087
 --- /dev/null
 +++ b/apps/web/src/components/chat/rightPanelPanes.ts
-@@ -0,0 +1,183 @@
+@@ -0,0 +1,184 @@
 +import type { ScopedThreadRef } from "@t3tools/contracts/environment";
 +import { scopedThreadKey } from "@t3tools/client-runtime/environment";
 +import { create } from "zustand";
@@ -1677,10 +1715,11 @@ index 0000000000000000000000000000000000000000..22b7fb70a6ab9d4574df2541f7323e14
 +
 +/** `openLists` opens the subagents and the linked items as tabs, in any pane. */
 +export function openOverview(ref: ScopedThreadRef, openLists: () => void) {
++  // Before they open: each one becomes what its pane shows.
++  const layout = layoutOf(ref);
 +  openLists();
 +  const tabs = tabsOf(ref);
 +  if (!tabs.surfaceIds.includes("subagents") || !tabs.surfaceIds.includes("pull-requests")) return;
-+  const layout = layoutOf(ref);
 +  const { overviewShare } = useRightPanelPanesStore.getState();
 +  setLayout(
 +    scopedThreadKey(ref),
