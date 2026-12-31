@@ -270,6 +270,7 @@ check "t3: the shared settings name no assistant" refuses_plain grep -riE "claud
 # t3/split-panel, with a made-up T3 of one file, a stand-in for each tool, and both systems on either
 split="$copy/t3/split-panel"
 check "split-panel: the patch names no person or machine" refuses_plain grep -nE '^(From|Author|Signed-off-by)|/home/|/Users/|@users' "$split/split-panel.patch"
+check "split-panel: the patch has no pictures or other binary files" refuses_plain grep -q "^GIT binary patch" "$split/split-panel.patch"
 t3src="$tmp/t3-source"
 git init -q "$t3src"
 fake_git() { git -C "$t3src" -c user.name=t -c user.email=t@example.com -c core.hooksPath=/dev/null "$@"; }
