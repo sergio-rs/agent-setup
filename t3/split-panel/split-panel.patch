@@ -231,7 +231,7 @@ index 73e97249d9b54a840be972154152adc22e6f5556..5b02f26b10065b20d696f4d000b31299
  }
 diff --git a/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx b/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx
 new file mode 100644
-index 0000000000000000000000000000000000000000..a221869ab86eaceee1fedef945a137d51cd206a6
+index 0000000000000000000000000000000000000000..8b43f0b432aacc7b2980d41721fce7e1736e19fc
 --- /dev/null
 +++ b/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx
 @@ -0,0 +1,370 @@
@@ -569,7 +569,7 @@ index 0000000000000000000000000000000000000000..a221869ab86eaceee1fedef945a137d5
 +  store().closeSurfaces(threadRef, ["subagents", "pull-requests", "diff"]);
 +  store().show(threadRef);
 +  const choices = page.getByLabelText("Open a surface").getByRole("button");
-+  await expect.element(choices.first()).toHaveTextContent(/^Overview/);
++  await vi.waitFor(() => expect(choices.first().element().textContent).toMatch(/^Overview/));
 +  await choices.first().click();
 +  await vi.waitFor(() =>
 +    expect(panes().map((pane) => pane.shows)).toEqual(["pull-requests", "subagents"]),
