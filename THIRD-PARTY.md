@@ -29,3 +29,6 @@
   same folder. The word in the logo is drawn from Geist Mono.
 - **GSAP**, which `readme-video` downloads when it builds a video, is under
   [GreenSock's own license](https://gsap.com/standard-license).
+- **`t3/split-panel/split-panel.patch`** changes [T3 Code](https://github.com/pingdotgg/t3code) and quotes
+  lines of its source, © T3 Tools, Inc., under the MIT license, the same text as above. The name T3 Code is
+  theirs; the patch is unofficial.

@@ -43,6 +43,27 @@ What I change from the defaults: threads in groups, one per project; tool calls 
 a system notification when a thread needs me; and no thread settles by itself, so nothing leaves the list
 until I say so. It is all in [`t3/`](t3), and `t3/install` sets it up.
 
+<details>
+<summary><b>Split the right panel</b></summary>
+
+In the desktop app, up to three panels one over another, such as the subagents over the linked pull
+requests. Each has tabs of its own, and a tab can be dragged to another panel or to the lower part of one
+to split it.
+
+It is a small [patch](t3/split-panel/split-panel.patch) that your machine puts on T3's own source and builds,
+for T3's **View → Use Custom Frontend…**. Unofficial: T3 Tools has nothing to do with it. That page runs with
+T3's permissions, so read the patch first. It needs [Vite+](https://viteplus.dev/guide/), `rsync` and 3 GB
+of disk, on Linux (the AppImage) or macOS:
+
+```console
+./t3/split-panel/install
+```
+
+It builds again by itself after each T3 update, in about a minute, and tells you only if it can't. To go
+back: **View → Restore Bundled Frontend**, and `./t3/split-panel/install --remove`.
+
+</details>
+
 ## Take one skill
 
 For Claude Code, Codex, OpenCode, Antigravity and [others](https://github.com/vercel-labs/skills):
@@ -113,7 +134,7 @@ these.
 | `skills/` | The three skills above | `install.sh` |
 | `guardrails/` | Git hooks, a stop to privileged containers and to printed secrets, a queue for heavy jobs, a memory cap for the agents and a cleanup of their temp files | `guardrails/install` |
 | `claude/` | What only Claude Code has: its attribution setting, and the plugins a profile asks for | `install.sh`, `claude/install` |
-| `t3/` | T3 Code, which runs any of them: settings and a theme | `t3/install` |
+| `t3/` | T3 Code, which runs any of them: settings, a theme and a split right panel | `t3/install`, `t3/split-panel/install` |
 | `lib.sh` | What the installers share | each of them |
 | `profiles/` | What only one kind of machine adds; `example` is the one to copy | all of them |
 | `extras/`, `demo/` | Skills a profile can link to, and the tour's storyboard | |

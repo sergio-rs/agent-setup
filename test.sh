@@ -267,6 +267,116 @@ check "t3/install, no Claude: the default model is left alone" json_is "$tmp/hom
 check "t3/install, no Claude: no provider is added" json_is "$tmp/home-t3-work/.t3/userdata/settings.json" providerInstances '{"opencode": {"driver": "opencode"}}'
 check "t3: the shared settings name no assistant" refuses_plain grep -riE "claude|codex|opencode|gpt" "$copy/t3/settings.json" "$copy/t3/client-settings.json"
 
+# t3/split-panel, with a made-up T3 of one file, a stand-in for each tool, and both systems on either
+split="$copy/t3/split-panel"
+check "split-panel: the patch names no person or machine" refuses_plain grep -nE '^(From|Author|Signed-off-by)|/home/|/Users/|@users' "$split/split-panel.patch"
+t3src="$tmp/t3-source"
+git init -q "$t3src"
+fake_git() { git -C "$t3src" -c user.name=t -c user.email=t@example.com -c core.hooksPath=/dev/null "$@"; }
+release() { # release VERSION FIRST-LINE
+  mkdir -p "$t3src/apps/web"
+  printf '%s\nb\nc\nd\ne\nf\ng\nh\npanel\n' "$2" >"$t3src/apps/web/panel.ts"
+  fake_git add -A
+  fake_git commit -qm "$1"
+  fake_git tag "v$1"
+}
+release 1.0.0 first
+sed 's/^panel$/split panel/' "$t3src/apps/web/panel.ts" >"$tmp/panel.ts" && cp "$tmp/panel.ts" "$t3src/apps/web/panel.ts"
+fake_git diff --full-index >"$split/split-panel.patch"
+fake_git checkout -q .
+release 1.1.0 changed
+sed 's/^panel$/another panel/' "$t3src/apps/web/panel.ts" >"$tmp/panel.ts" && cp "$tmp/panel.ts" "$t3src/apps/web/panel.ts"
+fake_git commit -qam 1.2.0
+fake_git tag v1.2.0
+sbin="$tmp/split-bin"
+mkdir "$sbin"
+printf '#!/bin/sh\necho "$FAKE_UNAME"\n' >"$sbin/uname"
+printf '#!/bin/sh\nexit 1\n' >"$sbin/systemd-run"
+for tool in systemctl launchctl notify-send osascript; do
+  printf '#!/bin/sh\necho "%s $*" >>"$CALLS"\n' "$tool" >"$sbin/$tool"
+done
+cat >"$sbin/heavy-job" <<'EOF'
+#!/bin/sh
+exec "$@"
+EOF
+cat >"$sbin/plutil" <<'EOF'
+#!/usr/bin/env python3
+import plistlib, sys
+print(plistlib.load(open(sys.argv[-1], "rb"))[sys.argv[2]])
+EOF
+cat >"$sbin/vp" <<'EOF'
+#!/bin/sh
+if [ "$1" = build ]; then
+  [ -z "${BREAK_BUILD:-}" ] || exit 1
+  mkdir -p dist/assets && cp panel.ts dist/index.html && echo "$APP_VERSION" >"dist/assets/$APP_VERSION.js"
+fi
+EOF
+chmod +x "$sbin"/*
+app_version() { # app_version APP VERSION
+  if [[ $1 == *.app ]]; then
+    mkdir -p "$1/Contents"
+    python3 -c 'import plistlib, sys; plistlib.dump({"CFBundleShortVersionString": sys.argv[2]}, open(sys.argv[1], "wb"))' "$1/Contents/Info.plist" "$2"
+  else
+    mkdir -p "$(dirname "$1")"
+    printf '#!/bin/sh\nmkdir squashfs-root; echo "X-AppImage-Version=%s" >squashfs-root/t3.desktop\n' "$2" >"$1"
+    chmod +x "$1"
+  fi
+}
+for system in Linux Darwin; do
+  home="$tmp/home-split-$system"
+  mkdir -p "$home"
+  if [[ $system == Darwin ]]; then app="$home/Applications/T3 Code (Nightly).app"; else app="$home/Applications/T3-Code-Nightly-x86_64.AppImage"; fi
+  app_version "$app" 1.0.0
+  calls="$tmp/split-calls-$system"
+  : >"$calls"
+  on() { run env HOME="$home" PATH="$sbin:$PATH" FAKE_UNAME="$system" CALLS="$calls" T3_APP="$app" T3_SPLIT_REPO="file://$t3src" T3_SPLIT_WAIT=0 "$@"; }
+  page="$home/.local/share/t3-split-panel/frontend/index.html"
+  command="$home/.local/bin/t3-split-panel"
+  check "split-panel, $system: installs and builds" on "$split/install"
+  check "split-panel, $system: the build has the change" grep -q '^split panel$' "$page"
+  check "split-panel, $system: the second time does nothing" on "$command"
+  check "split-panel, $system: and says so" grep -q 'Nothing to do' "$out"
+  if [[ $system == Darwin ]]; then
+    check "split-panel, $system: the watcher starts" grep -q '^launchctl bootstrap' "$calls"
+    check "split-panel, $system: the watcher knows the app" grep -q 'T3 Code (Nightly).app/Contents/Info.plist' "$home/Library/LaunchAgents/t3-split-panel.plist"
+  else
+    check "split-panel, $system: the watcher starts" grep -q '^systemctl --user restart t3-split-panel.path' "$calls"
+    check "split-panel, $system: the watcher knows the app" grep -q "^PathChanged=$app\$" "$home/.config/systemd/user/t3-split-panel.path"
+  fi
+
+  app_version "$app" 1.1.0
+  check "split-panel, $system: an update is built" on "$command" --after-update
+  check "split-panel, $system: with T3's change and this one" lines_matching 1 '^changed$' "$page"
+  check "split-panel, $system: with this one too" grep -q '^split panel$' "$page"
+  check "split-panel, $system: the old release's files leave" absent "$(dirname "$page")/assets/1.0.0.js"
+  check "split-panel, $system: a build that works says nothing" lines_matching 0 '^\(notify-send\|osascript\)' "$calls"
+
+  app_version "$app" 1.2.0
+  check "split-panel, $system: a clash with T3's change fails" refuses on "$command" --after-update
+  check "split-panel, $system: the frontend in use stays" grep -q '^changed$' "$page"
+  refuses on "$command" --after-update
+  check "split-panel, $system: it tells once, not each time" lines_matching 1 '^\(notify-send\|osascript\)' "$calls"
+
+  # Adapt the patch as the message says
+  src="$home/.local/share/t3-split-panel/source"
+  cp "$split/split-panel.patch" "$tmp/patch.before"
+  refuses git -C "$src" apply --3way --index "$split/split-panel.patch"
+  check "split-panel, $system: --save refuses while there are conflicts" refuses on "$command" --save
+  printf 'changed\nb\nc\nd\ne\nf\ng\nh\nanother split panel\n' >"$src/apps/web/panel.ts"
+  check "split-panel, $system: edits of the source aren't thrown away" refuses on "$command"
+  check "split-panel, $system: they are still there" grep -q '^another split panel$' "$src/apps/web/panel.ts"
+  check "split-panel, $system: --save puts them in the patch" on "$command" --save
+  check "split-panel, $system: and it builds with them" on "$command"
+  check "split-panel, $system: the build has them" grep -q '^another split panel$' "$page"
+  rm "$(dirname "$page")/.built-for"
+  check "split-panel, $system: a build that breaks fails" refuses on env BREAK_BUILD=1 "$command"
+  check "split-panel, $system: and changes nothing" grep -q '^another split panel$' "$page"
+  cp "$tmp/patch.before" "$split/split-panel.patch"
+  check "split-panel, $system: --remove succeeds" on "$split/install" --remove
+  check "split-panel, $system: the command is gone" absent "$command"
+  check "split-panel, $system: the watcher is gone" refuses_plain find "$home/Library/LaunchAgents/t3-split-panel.plist" "$home/.config/systemd/user/t3-split-panel.path"
+done
+
 # guardrails/install, and the hooks doing their job on a real repository.
 export GIT_CONFIG_NOSYSTEM=1 GIT_AUTHOR_NAME=t GIT_AUTHOR_EMAIL=t@example.com GIT_COMMITTER_NAME=t GIT_COMMITTER_EMAIL=t@example.com
 home="$tmp/home-guard"

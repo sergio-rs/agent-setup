@@ -1,0 +1,1448 @@
+diff --git a/apps/web/src/components/RightPanelTabs.tsx b/apps/web/src/components/RightPanelTabs.tsx
+index 73e97249d9b54a840be972154152adc22e6f5556..79330902a6ed7b079e87e2c9573ab92cc8062940 100644
+--- a/apps/web/src/components/RightPanelTabs.tsx
++++ b/apps/web/src/components/RightPanelTabs.tsx
+@@ -190,6 +190,17 @@ export interface RightPanelTabsProps {
+   /** Overrides the default reason while side chats are available but cannot start. */
+   sideChatDisabledReason?: string | null;
+   pullRequestStatusSeeds?: Readonly<Record<string, PullRequestTabStatusSeed>>;
++  /** Set while the panel can be split: which of its panes this one is. */
++  paneId?: string;
++  /** Another pane has the keyboard shortcuts. */
++  unfocused?: boolean;
++  paneControls?: ReactNode;
++  /** The panes under this one. */
++  lowerPanes?: ReactNode;
++  /** Follows a dragged tab out of this tab bar. True while another place would take it. */
++  onDragOut?: (surfaceIds: readonly string[], point: { x: number; y: number }) => boolean;
++  onDropOut?: (surfaceIds: readonly string[], point: { x: number; y: number }) => boolean;
++  onDragOutEnd?: () => void;
+   children: ReactNode;
+ }
+ 
+@@ -1013,9 +1024,27 @@ function SortableTabList(props: {
+   selectedIds: readonly string[];
+   onClearSelection: () => void;
+   onMove: RightPanelTabsProps["onMoveSurfaces"];
++  onDragOut: RightPanelTabsProps["onDragOut"];
++  onDropOut: RightPanelTabsProps["onDropOut"];
++  onDragOutEnd: RightPanelTabsProps["onDragOutEnd"];
+   children: ReactNode;
+ }) {
+-  const sensors = useSensors(useSensor(SidebarPointerSensor, TAB_SENSOR_OPTIONS));
++  const draggedIds = useRef<readonly string[]>([]);
++  const onDragOut = useStableCallback(
++    (point: { x: number; y: number }) => props.onDragOut?.(draggedIds.current, point) ?? false,
++  );
++  const onDropOut = useStableCallback(
++    (point: { x: number; y: number }) => props.onDropOut?.(draggedIds.current, point) ?? false,
++  );
++  const onDragOutEnd = useStableCallback(() => props.onDragOutEnd?.());
++  const sensors = useSensors(
++    useSensor(SidebarPointerSensor, {
++      ...TAB_SENSOR_OPTIONS,
++      onMove: onDragOut,
++      onDrop: onDropOut,
++      onFinish: onDragOutEnd,
++    }),
++  );
+   const mounted = useRef(false);
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- the document-level pointer sensor can finish after this list unmounts
+   useLayoutEffect(() => {
+@@ -1043,7 +1072,9 @@ function SortableTabList(props: {
+       collisionDetection={closestCenter}
+       modifiers={TAB_DRAG_MODIFIERS}
+       onDragStart={({ active }) => {
+-        if (mounted.current && !selectedIds.includes(String(active.id))) props.onClearSelection();
++        const activeId = String(active.id);
++        draggedIds.current = selectedIds.includes(activeId) ? selectedIds : [activeId];
++        if (mounted.current && !selectedIds.includes(activeId)) props.onClearSelection();
+       }}
+       onDragEnd={handleDragEnd}
+     >
+@@ -1272,6 +1303,7 @@ function RightPanelTab(
+   return (
+     <div
+       data-active-tab={props.active}
++      data-surface-id={surface.id}
+       data-selected-tab={props.selected || undefined}
+       onClick={(event) => {
+         if (event.target === event.currentTarget) onActivate(surface, event.shiftKey);
+@@ -1287,7 +1319,7 @@ function RightPanelTab(
+         "cursor-pointer group/tab relative isolate flex h-6 max-w-36 shrink-0 items-center gap-0.5 rounded-md pr-2 pl-1.5 text-xs",
+         props.ownsDesktopTitleBar && "[-webkit-app-region:no-drag]",
+         props.active
+-          ? "bg-accent text-foreground"
++          ? "bg-accent text-foreground in-data-pane-unfocused:bg-accent/50"
+           : "text-muted-foreground hover:bg-accent/60 hover:text-foreground",
+         props.selected &&
+           "bg-primary/15 text-foreground ring-1 ring-inset ring-primary/50 hover:bg-primary/20",
+@@ -1503,7 +1535,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+   });
+   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- subscribes document keydown and the desktop menu action (forwarded from a focused browser page) for the new surface shortcut while the panel is open and can add a surface
+   useEffect(() => {
+-    if (props.open === false || !canAddSurface) return;
++    if (props.open === false || props.unfocused || !canAddSurface) return;
+     view.document.addEventListener("keydown", onNewSurfaceKeyDown, true);
+     // The browser page that forwards the action is in the main window.
+     const unsubscribe =
+@@ -1512,7 +1544,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+       view.document.removeEventListener("keydown", onNewSurfaceKeyDown, true);
+       unsubscribe?.();
+     };
+-  }, [props.open, canAddSurface, view]);
++  }, [props.open, props.unfocused, canAddSurface, view]);
+ 
+   const handleAddSurfaceMenuKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+     const action = surfaceShortcutActionForKey(addSurfaceActions, event.nativeEvent);
+@@ -1727,7 +1759,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+ 
+   return (
+     <PreviewPanelShell
+-      workspaceArea
++      workspaceArea={props.mode !== "pane"}
+       workspaceFocusKey={`panel:${props.environmentId}:${props.activeSurfaceId ?? "empty"}`}
+       workspaceLabel={
+         focusedSurface
+@@ -1769,6 +1801,8 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+           props.mode === "inline" && props.maximized && COLLAPSED_SIDEBAR_TITLEBAR_INSET_CLASS,
+         )}
+         data-right-panel-tabbar
++        data-pane-id={props.paneId}
++        data-pane-unfocused={props.unfocused || undefined}
+       >
+         <div ref={attachTabStrip} className="flex h-full min-w-0 flex-1 items-center gap-1">
+           <ScrollArea
+@@ -1803,6 +1837,9 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+                 selectedIds={selectedIds}
+                 onClearSelection={clearSelection}
+                 onMove={props.onMoveSurfaces}
++                onDragOut={props.onDragOut}
++                onDropOut={props.onDropOut}
++                onDragOutEnd={props.onDragOutEnd}
+               >
+                 {props.surfaces.map((surface) => {
+                   const previewTabId = previewTabIdOf(surface, props.previewSessions);
+@@ -1994,6 +2031,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+             </div>
+           ) : null}
+         </div>
++        {props.paneControls}
+         {props.layoutControls}
+         {ownsDesktopTitleBar && !props.layoutControls ? (
+           <span aria-hidden className="hidden w-24 shrink-0 wco:block" />
+@@ -2006,10 +2044,15 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+         ) : null}
+       </div>
+       {/* Positioned for the document panels kept behind the selected tab. */}
+-      <div className="relative flex min-h-0 flex-1 flex-col" data-right-panel-surface-content>
++      <div
++        className="relative flex min-h-0 flex-1 flex-col"
++        data-right-panel-surface-content
++        data-pane-id={props.paneId}
++        data-pane-unfocused={props.unfocused || undefined}
++      >
+         {props.activeSurfaceId === null ? (
+           <RightPanelEmptyState
+-            open={props.open ?? true}
++            open={(props.open ?? true) && !props.unfocused}
+             onAddBrowser={props.onAddBrowser}
+             onAddBrowserInProfile={props.onAddBrowserInProfile}
+             browserProfiles={browserProfiles}
+@@ -2036,6 +2079,7 @@ export function RightPanelTabs({ ref, ...props }: RightPanelTabsProps) {
+           props.children
+         )}
+       </div>
++      {props.lowerPanes}
+     </PreviewPanelShell>
+   );
+ }
+diff --git a/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx b/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..83a8de87f63139467516823f9623df98a623da2f
+--- /dev/null
++++ b/apps/web/src/components/chat/ChatRightPanel.browser.test.tsx
+@@ -0,0 +1,261 @@
++import "~/index.css";
++
++import { EnvironmentId, ThreadId } from "@t3tools/contracts/baseSchemas";
++import { expect, it, vi } from "vite-plus/test";
++import { page, userEvent } from "vite-plus/test/browser";
++
++import {
++  type RightPanelSurface,
++  selectThreadRightPanelState,
++  useRightPanelStore,
++} from "~/rightPanelStore";
++import { render } from "../../../test/render";
++import { ChatRightPanel } from "./ChatRightPanel";
++import { useRightPanelPanesStore } from "./rightPanelPanes";
++
++const rows = (name: string) =>
++  Array.from({ length: 40 }, (_, index) => <p key={index}>{`${name} ${index + 1}`}</p>);
++const threadRef = {
++  environmentId: EnvironmentId.make("local"),
++  threadId: ThreadId.make("thread-1"),
++};
++const store = () => useRightPanelStore.getState();
++
++function Content(props: { surface?: RightPanelSurface | null }) {
++  const name = props.surface?.id ?? "none";
++  return (
++    <div data-shows={name} className="min-h-0 flex-1 overflow-y-auto px-3">
++      {rows(name)}
++    </div>
++  );
++}
++
++function Panel() {
++  const state = useRightPanelStore((current) =>
++    selectThreadRightPanelState(current.byThreadKey, threadRef),
++  );
++  const noop = () => {};
++  return (
++    <div className="dark flex h-[640px] w-[900px] justify-end bg-background text-foreground">
++      <ChatRightPanel
++        threadRef={threadRef}
++        sheet={false}
++        maximized={false}
++        workspaceLayoutElement={null}
++        widthStorageKey={undefined}
++        sheetAnimationDurationMs={0}
++        onCloseSheet={noop}
++        open={state.isOpen}
++        keybindings={[]}
++        getShortcutContext={() => ({}) as never}
++        surfaces={state.surfaces}
++        environmentId={threadRef.environmentId}
++        activeSurfaceId={state.activeSurfaceId}
++        pendingSurfaceIds={new Set<string>()}
++        terminalLabelsById={new Map<string, string>()}
++        onActivate={(surface) => store().activateSurface(threadRef, surface.id)}
++        onCloseSurface={(surface) => store().closeSurface(threadRef, surface.id)}
++        onCloseSelectedSurfaces={(surfaces) =>
++          store().closeSurfaces(
++            threadRef,
++            surfaces.map((surface) => surface.id),
++          )
++        }
++        onCloseOtherSurfaces={noop}
++        onCloseSurfacesToRight={noop}
++        onCloseAllSurfaces={noop}
++        onMoveSurfaces={(ids, target) => store().moveSurfaces(threadRef, ids, target)}
++        onCopyFilePath={noop}
++        onAddBrowser={noop}
++        onAddBrowserInProfile={noop}
++        onAddTerminal={() => store().openTerminal(threadRef, "terminal-9")}
++        onAddDiff={() => store().open(threadRef, "diff")}
++        onAddFiles={() => store().open(threadRef, "files")}
++        onAddPullRequest={noop}
++        onAddPullRequests={() => store().open(threadRef, "pull-requests")}
++        onAddDevice={noop}
++        onAddSubagents={() => store().open(threadRef, "subagents")}
++        browserAvailable
++        terminalAvailable
++        diffAvailable
++        filesAvailable
++        pullRequestAvailable
++        pullRequestsAvailable
++        deviceAvailable
++        subagentsAvailable
++      >
++        <Content />
++      </ChatRightPanel>
++    </div>
++  );
++}
++
++/** Each pane from the top: its tabs, and what it shows. */
++const panes = () =>
++  [...document.querySelectorAll<HTMLElement>("[data-right-panel-tabbar]")].map((bar) => ({
++    tabs: [...bar.querySelectorAll<HTMLElement>("[data-surface-id]")].map(
++      (tab) => tab.dataset.surfaceId,
++    ),
++    shows: document.querySelector<HTMLElement>(
++      `[data-right-panel-surface-content][data-pane-id="${bar.dataset.paneId}"] [data-shows]`,
++    )?.dataset.shows,
++  }));
++const tab = (id: string) => document.querySelector<HTMLElement>(`[data-surface-id="${id}"]`)!;
++const splitButton = () => page.getByRole("button", { name: "Split panel" }).first();
++const center = (element: Element) => {
++  const box = element.getBoundingClientRect();
++  return { x: box.x + box.width / 2, y: box.y + box.height / 2 };
++};
++
++async function drag(id: string, to: { x: number; y: number }, beforeDrop?: () => Promise<void>) {
++  const from = center(tab(id));
++  const fire = (type: string, { x, y }: { x: number; y: number }, buttons = 1) =>
++    tab(id).dispatchEvent(
++      new PointerEvent(type, {
++        bubbles: true,
++        cancelable: true,
++        isPrimary: true,
++        pointerId: 1,
++        pointerType: "mouse",
++        button: type === "pointermove" ? -1 : 0,
++        buttons,
++        clientX: x,
++        clientY: y,
++      }),
++    );
++  // oxlint-disable-next-line t3code/no-frame-waits-in-browser-tests -- a hand moves the pointer once per frame, and dnd-kit measures between moves
++  const frame = () => new Promise((resolve) => requestAnimationFrame(resolve));
++  fire("pointerdown", from);
++  for (let step = 1; step <= 6; step += 1) {
++    fire("pointermove", {
++      x: from.x + ((to.x - from.x) * step) / 6,
++      y: from.y + ((to.y - from.y) * step) / 6,
++    });
++    await frame();
++  }
++  await beforeDrop?.();
++  fire("pointerup", to, 0);
++  await frame();
++}
++
++async function openPanel() {
++  await page.viewport(900, 640);
++  useRightPanelPanesStore.setState({ layouts: {} });
++  store().removeThread(threadRef);
++  store().open(threadRef, "diff");
++  store().open(threadRef, "pull-requests");
++  store().open(threadRef, "subagents");
++  const view = await render(<Panel />);
++  // The panel takes its final width after its first paint.
++  let left = -1;
++  await vi.waitFor(() => {
++    const before = left;
++    left = tab("diff").getBoundingClientRect().x;
++    expect(left).toBe(before);
++  });
++  return view;
++}
++
++it("splits into the subagents over the linked items, and joins them without closing a tab", async () => {
++  await using _view = await openPanel();
++  await splitButton().click();
++  await vi.waitFor(() =>
++    expect(panes()).toEqual([
++      { tabs: ["diff", "subagents"], shows: "subagents" },
++      { tabs: ["pull-requests"], shows: "pull-requests" },
++    ]),
++  );
++  await page.screenshot({ path: "split-subagents-over-linked.png" });
++  await page.getByRole("button", { name: "Close this half and keep its tabs" }).click();
++  await vi.waitFor(() => expect(panes()).toHaveLength(1));
++  expect(panes()[0]?.tabs.toSorted()).toEqual(["diff", "pull-requests", "subagents"]);
++});
++
++it("gives each half its own tabs, and opens new ones in the half in use", async () => {
++  await using _view = await openPanel();
++  await splitButton().click();
++  await page.getByRole("button", { name: "Add panel surface" }).last().click();
++  await page.getByRole("menuitem", { name: /^Terminal/ }).click();
++  await vi.waitFor(() => expect(panes()[1]?.tabs).toHaveLength(2));
++  expect(panes()[0]).toEqual({ tabs: ["diff", "subagents"], shows: "subagents" });
++
++  // A press in the top half makes it the one in use.
++  await page.elementLocator(tab("diff")).click();
++  store().open(threadRef, "files");
++  await vi.waitFor(() => expect(panes()[0]?.tabs).toEqual(["diff", "subagents", "files"]));
++  // Closing what it shows stays in the top half.
++  store().closeSurface(threadRef, "files");
++  await vi.waitFor(() => expect(panes()[0]?.shows).toBe("subagents"));
++  expect(panes()[1]?.tabs).toHaveLength(2);
++});
++
++it("moves a tab to the other half by dragging it, in the place where it's dropped", async () => {
++  await using _view = await openPanel();
++  await splitButton().click();
++  await vi.waitFor(() => expect(panes()).toHaveLength(2));
++  const linked = tab("pull-requests").getBoundingClientRect();
++  await drag("diff", { x: linked.x + 4, y: linked.y + 8 }, async () => {
++    expect(document.querySelector("[data-tab-drop-hint]")?.textContent).toContain("Diff");
++    await page.screenshot({ path: "split-dragging.png" });
++  });
++  await vi.waitFor(() =>
++    expect(panes()).toEqual([
++      { tabs: ["subagents"], shows: "subagents" },
++      { tabs: ["diff", "pull-requests"], shows: "diff" },
++    ]),
++  );
++  expect(document.querySelector("[data-tab-drop-hint]")).toBe(null);
++  // The last tab takes its half with it.
++  await drag("subagents", center(document.querySelectorAll("[data-shows]")[1]!.parentElement!));
++  await vi.waitFor(() => expect(panes()).toHaveLength(1));
++});
++
++it("orders the tabs of one half by dragging", async () => {
++  await using _view = await openPanel();
++  const target = tab("subagents").getBoundingClientRect();
++  await drag("diff", { x: target.right - 4, y: target.y + 8 });
++  await vi.waitFor(() => expect(panes()[0]?.tabs).toEqual(["pull-requests", "subagents", "diff"]));
++});
++
++it("splits by dropping a tab on the lower part, up to three", async () => {
++  await using _view = await openPanel();
++  const lowPart = (index: number) => {
++    const contents = document.querySelectorAll("[data-right-panel-surface-content]");
++    const box = contents.item(index).getBoundingClientRect();
++    return { x: box.x + 100, y: box.bottom - 20 };
++  };
++  await drag("diff", lowPart(0), async () => {
++    await vi.waitFor(() => {
++      const zone = document.querySelector("[data-tab-drop-hint] > div")!.getBoundingClientRect();
++      expect(zone.width).toBeGreaterThan(200);
++      expect(zone.height).toBeGreaterThan(200);
++    });
++    await page.screenshot({ path: "split-drop-zone.png" });
++  });
++  await vi.waitFor(() => expect(panes()).toHaveLength(2));
++  await drag("pull-requests", lowPart(1));
++  await vi.waitFor(() =>
++    expect(panes().map((pane) => pane.tabs)).toEqual([["subagents"], ["diff"], ["pull-requests"]]),
++  );
++  await page.screenshot({ path: "split-three.png" });
++  expect(page.getByRole("button", { name: "Split panel" }).elements()).toHaveLength(0);
++});
++
++it("resizes with the keys and keeps the split for the next time", async () => {
++  const lower = () => document.querySelector("[data-right-panel-lower-pane]")!;
++  await using view = await openPanel();
++  await splitButton().click();
++  await vi.waitFor(() => expect(panes()).toHaveLength(2));
++  const before = lower().getBoundingClientRect().height;
++  page.getByRole("separator", { name: "Resize panels" }).element().focus();
++  await userEvent.keyboard("{ArrowUp}{ArrowUp}");
++  await vi.waitFor(() =>
++    expect(lower().getBoundingClientRect().height).toBeGreaterThan(before + 40),
++  );
++  const list = lower().querySelector("[data-shows]")!;
++  expect(list.scrollHeight).toBeGreaterThan(list.clientHeight + 100);
++  expect(localStorage.getItem("t3code:right-panel-panes:v1")).toContain("pull-requests");
++  await view.unmount();
++  await using _again = await render(<Panel />);
++  expect(panes()).toHaveLength(2);
++});
+diff --git a/apps/web/src/components/chat/ChatRightPanel.tsx b/apps/web/src/components/chat/ChatRightPanel.tsx
+index aff0437e4cf5a1883e4a6db727a985713b54335e..9e6219b9bde890ac8adecb310af98c42da45ba2d 100644
+--- a/apps/web/src/components/chat/ChatRightPanel.tsx
++++ b/apps/web/src/components/chat/ChatRightPanel.tsx
+@@ -1,9 +1,31 @@
+ import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
++import {
++  cloneElement,
++  isValidElement,
++  type ReactNode,
++  useEffect,
++  useEffectEvent,
++  useState,
++} from "react";
+ import { previewRuntimeTabId } from "../../browser/previewRuntimeTabId";
+ import { usePreviewPanelInlineSize } from "../../hooks/usePreviewPanelInlineSize";
+ import { useThreadPreviewState } from "../../previewStateStore";
++import { isElementOfAnyWindow, useOwnerWindow } from "../../lib/ownerWindow";
+ import { RightPanelSheet } from "../RightPanelSheet";
+ import { RightPanelTabs, type RightPanelTabsProps } from "../RightPanelTabs";
++import { measurePanes, PaneControls, PaneDivider, TabDropHint } from "./RightPanelPaneParts";
++import {
++  closePane,
++  dropTabs,
++  FIRST_PANE_ID,
++  focusPane,
++  placeInPane,
++  setPaneShare,
++  splitPane,
++  useRightPanelPanesStore,
++} from "./rightPanelPanes";
++import { MAX_PANES, type RightPanelPane, shareOf, tabDropAt } from "./rightPanelPanes.logic";
+ 
+ type ChatRightPanelProps = Omit<
+   RightPanelTabsProps,
+@@ -31,6 +53,8 @@ type ChatRightPanelProps = Omit<
+  */
+ export function ChatRightPanel(props: ChatRightPanelProps) {
+   const {
++    ref,
++    children,
+     threadRef,
+     sheet,
+     workspaceLayoutElement,
+@@ -48,34 +72,180 @@ export function ChatRightPanel(props: ChatRightPanelProps) {
+   const previewState = useThreadPreviewState(threadRef);
+   const resolvePreviewRuntimeTabId = (tabId: string) =>
+     previewRuntimeTabId(threadRef, previewState.serverEpoch, tabId);
+-  if (!sheet) {
++  const threadKey = scopedThreadKey(threadRef);
++  const layout = useRightPanelPanesStore((state) => state.layouts[threadKey]);
++  const view = useOwnerWindow();
++  const [dragged, setDragged] = useState<{
++    readonly box: { left: number; top: number; right: number; bottom: number };
++    readonly title: string;
++    readonly x: number;
++    readonly y: number;
++  } | null>(null);
++  const panes: readonly RightPanelPane[] = layout?.panes ?? [
++    {
++      id: FIRST_PANE_ID,
++      surfaceIds: tabs.surfaces.map((surface) => surface.id),
++      activeId: tabs.activeSurfaceId,
++      share: 1,
++    },
++  ];
++  const focusedId = layout?.focusedId ?? FIRST_PANE_ID;
++
++  const focusBrowserPane = useEffectEvent((event: FocusEvent) => {
++    if (!layout || !isElementOfAnyWindow(event.target)) return;
++    const tabId = event.target.getAttribute("data-preview-server-tab");
++    const pane = tabId && panes.find(({ activeId }) => activeId === `browser:${tabId}`);
++    if (pane) focusPane(threadRef, pane.id);
++  });
++  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- a desktop browser page is drawn outside the panel, so a press in it only shows as focus on the document
++  useEffect(() => {
++    const handler = (event: FocusEvent) => focusBrowserPane(event);
++    view.document.addEventListener("focusin", handler);
++    return () => view.document.removeEventListener("focusin", handler);
++  }, [view]);
++
++  // The usual pair, the subagents over the linked items, takes one click. Otherwise the new half
++  // opens on the list of what it can show.
++  const split = (belowId: string) => {
++    const shown = new Set(panes.map((pane) => pane.activeId));
++    const list = (
++      [
++        ["pull-requests", tabs.pullRequestsAvailable, tabs.onAddPullRequests],
++        ["subagents", tabs.subagentsAvailable, tabs.onAddSubagents],
++      ] as const
++    ).find(([id, available, add]) => available === true && add && !shown.has(id));
++    const newId = splitPane(threadRef, belowId);
++    if (!list) return;
++    list[2]?.();
++    placeInPane(threadRef, [list[0]], newId);
++  };
++
++  const dropAt = (paneId: string, surfaceIds: readonly string[], x: number, y: number) => {
++    const source = panes.find((pane) => pane.id === paneId);
++    const empties = source?.surfaceIds.every((id) => surfaceIds.includes(id)) ?? true;
++    return tabDropAt(measurePanes(view.document), paneId, empties, x, y);
++  };
++
++  const drawPane = (pane: RightPanelPane, index: number, lowerPanes?: ReactNode) => {
++    const ids = new Set(pane.surfaceIds);
++    const surfaces = layout
++      ? tabs.surfaces.filter((surface) => ids.has(surface.id))
++      : tabs.surfaces;
++    const active = surfaces.find((surface) => surface.id === pane.activeId) ?? null;
++    const focused = pane.id === focusedId;
++    // Each of these lists exists once per thread, so adding it here brings it from the other pane.
++    const bringHere = (surfaceId: string, add: () => void) => () => {
++      focusPane(threadRef, pane.id);
++      add();
++      placeInPane(threadRef, [surfaceId], pane.id);
++    };
++    const addSubagents = tabs.onAddSubagents;
++    const first = index === 0;
+     return (
+       <RightPanelTabs
+         {...tabs}
+-        mode="inline"
+-        maximized={maximized}
++        {...(layout
++          ? {
++              onAddDiff: bringHere("diff", tabs.onAddDiff),
++              onAddFiles: bringHere("files", tabs.onAddFiles),
++              onAddPullRequests: bringHere("pull-requests", tabs.onAddPullRequests),
++              onAddSubagents: addSubagents && bringHere("subagents", addSubagents),
++              onCloseOtherSurfaces: (surface) =>
++                tabs.onCloseSelectedSurfaces(surfaces.filter((other) => other !== surface)),
++              onCloseSurfacesToRight: (surface) =>
++                tabs.onCloseSelectedSurfaces(surfaces.slice(surfaces.indexOf(surface) + 1)),
++              onCloseAllSurfaces: () => tabs.onCloseSelectedSurfaces(surfaces),
++            }
++          : {})}
++        {...(focused && ref ? { ref } : {})}
++        paneId={pane.id}
++        unfocused={!focused}
++        surfaces={surfaces}
++        activeSurfaceId={active?.id ?? null}
++        mode={first ? (sheet ? "sheet" : "inline") : "pane"}
++        {...(first && !sheet ? { maximized } : {})}
+         inlineSize={inlineSize}
++        layoutControls={first && sheet ? layoutControls : undefined}
++        lowerPanes={lowerPanes}
++        paneControls={
++          tabs.open === false ? null : (
++            <PaneControls
++              onSplit={
++                panes.length < MAX_PANES && surfaces.length > 0 ? () => split(pane.id) : undefined
++              }
++              onClose={first ? undefined : () => closePane(threadRef, pane.id)}
++            />
++          )
++        }
++        onDragOut={(surfaceIds, { x, y }) => {
++          const drop = dropAt(pane.id, surfaceIds, x, y);
++          const tab = view.document.querySelector(
++            `[data-surface-id="${CSS.escape(surfaceIds[0] ?? "")}"]`,
++          );
++          setDragged(drop && { box: drop.box, title: tab?.textContent ?? "", x, y });
++          return drop !== null;
++        }}
++        onDropOut={(surfaceIds, { x, y }) => {
++          const drop = dropAt(pane.id, surfaceIds, x, y);
++          if (drop) dropTabs(threadRef, surfaceIds, drop);
++          return drop !== null;
++        }}
++        onDragOutEnd={() => setDragged(null)}
+         previewSessions={previewState.sessions}
+         desktopByTabId={previewState.desktopByTabId}
+         previewRuntimeTabId={resolvePreviewRuntimeTabId}
+-      />
++      >
++        {layout && isValidElement<Record<string, unknown>>(children)
++          ? cloneElement(children, { surface: active, surfaces })
++          : children}
++      </RightPanelTabs>
+     );
+-  }
++  };
++
++  const [firstPane, ...lower] = panes;
++  const panel = (
++    // The panel's own box stays the flex child of the page: this one only listens.
++    <div
++      className="contents"
++      onPointerDownCapture={(event) => {
++        if (!layout || !isElementOfAnyWindow(event.target)) return;
++        const part = event.target.closest<HTMLElement>("[data-pane-id]");
++        if (part?.dataset.paneId) focusPane(threadRef, part.dataset.paneId);
++      }}
++    >
++      {drawPane(
++        firstPane!,
++        0,
++        lower.map((pane, index) => {
++          const share = shareOf(panes, index + 1);
++          return (
++            <div
++              key={pane.id}
++              className="relative flex min-h-0 shrink-0 flex-col border-t border-border"
++              style={{ height: `${share * 100}%` }}
++              data-right-panel-lower-pane={pane.id}
++            >
++              <PaneDivider
++                share={share}
++                aboveShare={shareOf(panes, index)}
++                onResize={(next) => setPaneShare(threadRef, pane.id, next)}
++              />
++              {drawPane(pane, index + 1)}
++            </div>
++          );
++        }),
++      )}
++      {dragged ? <TabDropHint {...dragged} /> : null}
++    </div>
++  );
++  if (!sheet) return panel;
+   return (
+     <RightPanelSheet
+       animationDurationMs={sheetAnimationDurationMs}
+       open={tabs.open === true}
+       onClose={onCloseSheet}
+     >
+-      <RightPanelTabs
+-        {...tabs}
+-        mode="sheet"
+-        inlineSize={inlineSize}
+-        layoutControls={layoutControls}
+-        previewSessions={previewState.sessions}
+-        desktopByTabId={previewState.desktopByTabId}
+-        previewRuntimeTabId={resolvePreviewRuntimeTabId}
+-      />
++      {panel}
+     </RightPanelSheet>
+   );
+ }
+diff --git a/apps/web/src/components/chat/RightPanelPaneParts.tsx b/apps/web/src/components/chat/RightPanelPaneParts.tsx
+new file mode 100644
+index 0000000000000000000000000000000000000000..54b86c002cb5dd0c74d46d40801016e925d47dca
+--- /dev/null
++++ b/apps/web/src/components/chat/RightPanelPaneParts.tsx
+@@ -0,0 +1,156 @@
++import { useGT } from "gt-react";
++import { Rows2Icon, XIcon } from "lucide-react";
++import { type KeyboardEvent, type PointerEvent, useRef } from "react";
++import { createPortal } from "react-dom";
++
++import { useOwnerWindow } from "../../lib/ownerWindow";
++import { Button } from "../ui/button";
++import { SharedTooltipTrigger } from "../ui/shared-tooltip";
++import { type Box, MIN_PANE_SHARE, type PaneBoxes } from "./rightPanelPanes.logic";
++
++/** Splits a pane in two, and on the lower ones closes it. */
++export function PaneControls(props: {
++  readonly onSplit: (() => void) | undefined;
++  readonly onClose: (() => void) | undefined;
++}) {
++  const gt = useGT();
++  const split = gt`Split panel`;
++  const close = gt`Close this half and keep its tabs`;
++  return (
++    <div className="flex shrink-0 items-center gap-1 [-webkit-app-region:no-drag]">
++      {props.onSplit ? (
++        <SharedTooltipTrigger
++          render={
++            <Button
++              aria-label={split}
++              size="icon-xs"
++              variant="ghost-muted"
++              onClick={props.onSplit}
++            />
++          }
++          label={split}
++          side="bottom"
++        >
++          <Rows2Icon className="size-3.5" />
++        </SharedTooltipTrigger>
++      ) : null}
++      {props.onClose ? (
++        <SharedTooltipTrigger
++          render={
++            <Button
++              aria-label={close}
++              size="icon-xs"
++              variant="ghost-muted"
++              onClick={props.onClose}
++            />
++          }
++          label={close}
++          side="bottom"
++        >
++          <XIcon className="size-3.5" />
++        </SharedTooltipTrigger>
++      ) : null}
++    </div>
++  );
++}
++
++/** The line between two panes. Drag it, use the arrow keys, or double-click for equal halves. */
++export function PaneDivider(props: {
++  readonly share: number;
++  readonly aboveShare: number;
++  readonly onResize: (share: number) => void;
++}) {
++  const gt = useGT();
++  const { share, aboveShare, onResize } = props;
++  const drag = useRef<{ y: number; share: number; height: number } | null>(null);
++  const handleKeyDown = (event: KeyboardEvent) => {
++    const step = event.key === "ArrowUp" ? 0.05 : event.key === "ArrowDown" ? -0.05 : 0;
++    if (step === 0) return;
++    event.preventDefault();
++    onResize(share + step);
++  };
++  const handleMove = (event: PointerEvent) => {
++    const start = drag.current;
++    if (start) onResize(start.share + (start.y - event.clientY) / start.height);
++  };
++  return (
++    <div
++      role="separator"
++      aria-label={gt`Resize panels`}
++      aria-orientation="horizontal"
++      aria-valuemin={Math.round(MIN_PANE_SHARE * 100)}
++      aria-valuemax={Math.round((share + aboveShare - MIN_PANE_SHARE) * 100)}
++      aria-valuenow={Math.round(share * 100)}
++      tabIndex={0}
++      className="absolute inset-x-0 -top-1 z-20 h-2 cursor-row-resize touch-none outline-none after:absolute after:inset-x-0 after:top-[3px] after:h-0.5 hover:after:bg-ring/60 focus-visible:after:bg-ring active:after:bg-ring"
++      onKeyDown={handleKeyDown}
++      onDoubleClick={() => onResize((share + aboveShare) / 2)}
++      onPointerDown={(event) => {
++        const height = event.currentTarget.parentElement?.parentElement?.clientHeight;
++        if (event.button !== 0 || !height) return;
++        event.preventDefault();
++        event.currentTarget.setPointerCapture(event.pointerId);
++        drag.current = { y: event.clientY, share, height };
++      }}
++      onPointerMove={handleMove}
++      onPointerUp={() => {
++        drag.current = null;
++      }}
++      onLostPointerCapture={() => {
++        drag.current = null;
++      }}
++    />
++  );
++}
++
++/** Marks where a dragged tab will land, with the tab's name at the pointer. */
++export function TabDropHint(props: {
++  readonly box: Box;
++  readonly title: string;
++  readonly x: number;
++  readonly y: number;
++}) {
++  const { box } = props;
++  return createPortal(
++    <div aria-hidden className="pointer-events-none fixed inset-0 z-50" data-tab-drop-hint>
++      <div
++        className="absolute rounded-md bg-primary/20 ring-1 ring-inset ring-primary/60"
++        style={{
++          left: box.left,
++          top: box.top,
++          width: box.right - box.left,
++          height: box.bottom - box.top,
++        }}
++      />
++      <div
++        className="absolute max-w-48 truncate rounded-md border border-border bg-popover px-2 py-1 text-xs text-popover-foreground shadow-md"
++        style={{ left: props.x + 12, top: Math.max(4, props.y - 36) }}
++      >
++        {props.title}
++      </div>
++    </div>,
++    useOwnerWindow().document.body,
++  );
++}
++
++const boxOf = (element: Element): Box => {
++  const { left, top, right, bottom } = element.getBoundingClientRect();
++  return { left, top, right, bottom };
++};
++
++export function measurePanes(root: ParentNode): PaneBoxes[] {
++  const parts = (part: string) => [
++    ...root.querySelectorAll<HTMLElement>(`[data-right-panel-${part}][data-pane-id]`),
++  ];
++  const contents = parts("surface-content");
++  return parts("tabbar").flatMap((bar) => {
++    const id = bar.dataset.paneId!;
++    const content = contents.find((element) => element.dataset.paneId === id);
++    if (!content) return [];
++    const tabs = [...bar.querySelectorAll<HTMLElement>("[data-surface-id]")].map((tab) => ({
++      id: tab.dataset.surfaceId!,
++      ...boxOf(tab),
++    }));
++    return [{ id, bar: boxOf(bar), content: boxOf(content), tabs }];
++  });
++}
+diff --git a/apps/web/src/components/chat/rightPanelPanes.logic.test.ts b/apps/web/src/components/chat/rightPanelPanes.logic.test.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..5492175afadbe58bc39ecdf7e108ceb6e87abbd6
+--- /dev/null
++++ b/apps/web/src/components/chat/rightPanelPanes.logic.test.ts
+@@ -0,0 +1,147 @@
++import { expect, it } from "vite-plus/test";
++
++import {
++  followTabs,
++  joinAbove,
++  moveTarget,
++  moveToPane,
++  type PaneBoxes,
++  resizePane,
++  type RightPanelLayout,
++  shareOf,
++  splitBelow,
++  tabDropAt,
++} from "./rightPanelPanes.logic";
++
++const two = (focusedId = "top"): RightPanelLayout => ({
++  panes: [
++    { id: "top", surfaceIds: ["a", "b", "c"], activeId: "b", share: 0.5 },
++    { id: "low", surfaceIds: ["x", "y"], activeId: "x", share: 0.5 },
++  ],
++  focusedId,
++});
++const ids = (layout: RightPanelLayout | null) => layout?.panes.map((pane) => pane.surfaceIds);
++
++it("opens a new tab in the pane in use", () => {
++  const { layout } = followTabs(two("low"), "x", {
++    surfaceIds: ["a", "b", "c", "x", "y", "new"],
++    activeId: "new",
++  });
++  expect(ids(layout)).toEqual([
++    ["a", "b", "c"],
++    ["x", "y", "new"],
++  ]);
++  expect(layout?.panes[1]?.activeId).toBe("new");
++  expect(layout?.panes[0]?.activeId).toBe("b");
++});
++
++it("shows the neighbour in the same pane when the shown tab closes", () => {
++  // T3 chose the next tab of its one list, which is in the other pane.
++  const { layout, activate } = followTabs(two("top"), "b", {
++    surfaceIds: ["a", "c", "x", "y"],
++    activeId: "x",
++  });
++  expect(activate).toBe("c");
++  expect(layout?.focusedId).toBe("top");
++  expect(layout?.panes[0]?.activeId).toBe("c");
++});
++
++it("follows a tab chosen in the other pane", () => {
++  const { layout, activate } = followTabs(two(), "b", {
++    surfaceIds: ["a", "b", "c", "x", "y"],
++    activeId: "y",
++  });
++  expect(activate).toBe(null);
++  expect(layout?.focusedId).toBe("low");
++  expect(layout?.panes.map((pane) => pane.activeId)).toEqual(["b", "y"]);
++});
++
++it("keeps a tab that changes id, such as a folder, in its pane", () => {
++  const { layout } = followTabs(two("low"), "x", {
++    surfaceIds: ["a", "b", "c", "x2", "y"],
++    activeId: "x2",
++  });
++  expect(layout?.panes[1]).toMatchObject({ surfaceIds: ["y", "x2"], activeId: "x2" });
++});
++
++it("joins the panel when a pane loses its last tab, and keeps one opened empty", () => {
++  const closed = { surfaceIds: ["a", "b", "c"], activeId: "b" };
++  expect(followTabs(two(), "b", closed).layout).toBe(null);
++  const empty = splitBelow(null, closed, "top", "low");
++  expect(followTabs(empty!, "b", { ...closed, activeId: "a" }).layout?.panes).toHaveLength(2);
++  expect(followTabs(empty!, "b", { surfaceIds: [], activeId: null }).layout).toBe(null);
++});
++
++it("splits up to three panes and halves the height each time", () => {
++  const tabs = { surfaceIds: ["a", "b"], activeId: "a" };
++  const once = splitBelow(null, tabs, "top", "low")!;
++  const twice = splitBelow(once, tabs, "low", "lowest")!;
++  expect(twice.panes.map((_, index) => shareOf(twice.panes, index))).toEqual([0.5, 0.25, 0.25]);
++  expect(splitBelow(twice, tabs, "top", "fourth")).toBe(twice);
++});
++
++it("moves tabs between panes and closes a pane without losing tabs", () => {
++  const moved = moveToPane(two(), ["b"], "low");
++  expect(moved?.panes.map((pane) => pane.activeId)).toEqual(["c", "b"]);
++  expect(moved?.focusedId).toBe("low");
++  expect(moveToPane(two(), ["x", "y"], "top")).toBe(null);
++  expect(joinAbove(two(), "low")).toBe(null);
++  const three = splitBelow(two(), { surfaceIds: [], activeId: null }, "low", "lowest")!;
++  expect(ids(joinAbove(moveToPane(three, ["y"], "lowest")!, "lowest"))).toEqual([
++    ["a", "b", "c"],
++    ["x", "y"],
++  ]);
++});
++
++it("resizes within the two panes that share the line", () => {
++  expect(resizePane(two(), "low", 0.3).panes.map((pane) => pane.share)).toEqual([0.7, 0.3]);
++  expect(resizePane(two(), "low", 0.99).panes[1]?.share).toBeCloseTo(0.82);
++  expect(resizePane(two(), "top", 0.9)).toEqual(two());
++});
++
++it("finds the tab that puts the moved ones where they were dropped", () => {
++  const order = ["a", "b", "c", "x", "y"];
++  // What the panel store's moveSurfaces does.
++  const place = (moving: string[], pane: string[], before: string | null) => {
++    const target = moveTarget(order, moving, pane, before);
++    if (target === null) return order;
++    const rest = order.filter((id) => !moving.includes(id));
++    const after = Number(order.indexOf(moving[0]!) < order.indexOf(target));
++    rest.splice(rest.indexOf(target) + after, 0, ...moving);
++    return rest;
++  };
++  expect(place(["a"], ["x", "y"], "y")).toEqual(["b", "c", "x", "a", "y"]);
++  expect(place(["a"], ["x", "y"], null)).toEqual(["b", "c", "x", "y", "a"]);
++  expect(place(["c"], ["x", "y"], "x")).toEqual(order);
++  expect(place(["y"], ["a", "b", "c"], "b")).toEqual(["a", "y", "b", "c", "x"]);
++  expect(place(["y"], ["a", "b", "c"], null)).toEqual(order);
++});
++
++it("tells where a dragged tab would land", () => {
++  const box = (top: number, bottom: number) => ({ left: 0, right: 400, top, bottom });
++  const tab = (id: string, left: number) => ({
++    id,
++    left,
++    right: left + 100,
++    top: 305,
++    bottom: 325,
++  });
++  const panes: PaneBoxes[] = [
++    { id: "top", bar: box(0, 30), content: box(30, 300), tabs: [] },
++    {
++      id: "low",
++      bar: box(300, 330),
++      content: box(330, 600),
++      tabs: [tab("x", 10), tab("y", 114)],
++    },
++  ];
++  const at = (x: number, y: number, empties = false) => tabDropAt(panes, "top", empties, x, y);
++  expect(at(50, 10)).toBe(null);
++  expect(at(50, 100)).toBe(null);
++  expect(at(130, 310)).toMatchObject({ kind: "join", paneId: "low", beforeId: "y" });
++  expect(at(300, 310)).toMatchObject({ kind: "join", paneId: "low", beforeId: null });
++  expect(at(50, 250)).toMatchObject({ kind: "split", paneId: "top" });
++  expect(at(50, 250, true)).toBe(null);
++  expect(at(50, 400)).toMatchObject({ kind: "join", paneId: "low" });
++  expect(at(900, 400)).toBe(null);
++});
+diff --git a/apps/web/src/components/chat/rightPanelPanes.logic.ts b/apps/web/src/components/chat/rightPanelPanes.logic.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..2f1c3205bbd2973c71ead552f17602f8c78d3102
+--- /dev/null
++++ b/apps/web/src/components/chat/rightPanelPanes.logic.ts
+@@ -0,0 +1,282 @@
++/** One of the stacked panels a thread's right panel is split into. Each holds tabs of its own. */
++export interface RightPanelPane {
++  readonly id: string;
++  readonly surfaceIds: readonly string[];
++  readonly activeId: string | null;
++  /** Its part of the height. The first pane takes what the others leave. */
++  readonly share: number;
++}
++
++export interface RightPanelLayout {
++  readonly panes: readonly RightPanelPane[];
++  readonly focusedId: string;
++}
++
++export const MAX_PANES = 3;
++export const MIN_PANE_SHARE = 0.18;
++
++export interface PanelTabs {
++  readonly surfaceIds: readonly string[];
++  readonly activeId: string | null;
++}
++
++const neighbour = (before: readonly string[], left: readonly string[], gone: string | null) => {
++  const index = gone === null ? -1 : before.indexOf(gone);
++  return left[Math.min(Math.max(index, 0), left.length - 1)] ?? null;
++};
++
++const paneOf = (panes: readonly RightPanelPane[], surfaceId: string | null) =>
++  surfaceId === null ? undefined : panes.find((pane) => pane.surfaceIds.includes(surfaceId));
++
++const take = (pane: RightPanelPane, ids: ReadonlySet<string>): RightPanelPane => {
++  const surfaceIds = pane.surfaceIds.filter((id) => !ids.has(id));
++  if (surfaceIds.length === pane.surfaceIds.length) return pane;
++  const activeId =
++    pane.activeId !== null && ids.has(pane.activeId)
++      ? neighbour(pane.surfaceIds, surfaceIds, pane.activeId)
++      : pane.activeId;
++  return { ...pane, surfaceIds, activeId };
++};
++
++/** Null when one pane is left: the panel is then as it was before the split. */
++const settle = (
++  before: readonly RightPanelPane[],
++  panes: readonly RightPanelPane[],
++  focusedId: string,
++): RightPanelLayout | null => {
++  // A pane that lost its last tab goes. One opened empty stays until it gets its first.
++  const kept = panes.filter(
++    (pane) =>
++      pane.surfaceIds.length > 0 ||
++      (before.find((old) => old.id === pane.id)?.surfaceIds.length ?? 0) === 0,
++  );
++  const first = kept[0];
++  if (first === undefined || kept.length < 2 || kept.every((pane) => pane.surfaceIds.length === 0))
++    return null;
++  return {
++    panes: kept,
++    focusedId: kept.some((pane) => pane.id === focusedId) ? focusedId : first.id,
++  };
++};
++
++/**
++ * Follows the tabs T3 opened, closed or chose. A new tab goes to the pane in use, and closing the
++ * tab shown there shows its neighbour in that pane, which `activate` asks T3 for.
++ */
++export function followTabs(
++  layout: RightPanelLayout,
++  previousActiveId: string | null,
++  tabs: PanelTabs,
++): { readonly layout: RightPanelLayout | null; readonly activate: string | null } {
++  const open = new Set(tabs.surfaceIds);
++  const placed = new Set(layout.panes.flatMap((pane) => pane.surfaceIds));
++  const added = tabs.surfaceIds.filter((id) => !placed.has(id));
++  let panes = layout.panes.map((pane) => {
++    const joined =
++      pane.id === layout.focusedId && added.length > 0
++        ? { ...pane, surfaceIds: [...pane.surfaceIds, ...added] }
++        : pane;
++    const next = take(joined, new Set(joined.surfaceIds.filter((id) => !open.has(id))));
++    return next.activeId === null && next.surfaceIds.length > 0
++      ? { ...next, activeId: next.surfaceIds[0]! }
++      : next;
++  });
++  let focusedId = layout.focusedId;
++  let activate: string | null = null;
++  if (tabs.activeId !== previousActiveId && tabs.activeId !== null) {
++    const previousPane = paneOf(layout.panes, previousActiveId);
++    const left = panes.find((pane) => pane.id === previousPane?.id);
++    const closed = previousActiveId !== null && !open.has(previousActiveId);
++    if (closed && left && left.activeId !== null && !added.includes(tabs.activeId)) {
++      if (left.activeId !== tabs.activeId) activate = left.activeId;
++      focusedId = left.id;
++    } else {
++      const target = paneOf(panes, tabs.activeId);
++      if (target) {
++        focusedId = target.id;
++        panes = panes.map((pane) =>
++          pane.id === target.id ? { ...pane, activeId: tabs.activeId } : pane,
++        );
++      }
++    }
++  }
++  return { layout: settle(layout.panes, panes, focusedId), activate };
++}
++
++/** Adds an empty pane under `belowId` that takes half of its height. */
++export function splitBelow(
++  layout: RightPanelLayout | null,
++  tabs: PanelTabs,
++  belowId: string,
++  newId: string,
++): RightPanelLayout | null {
++  const panes = layout?.panes ?? [{ id: belowId, ...tabs, share: 1 }];
++  const index = panes.findIndex((pane) => pane.id === belowId);
++  if (index < 0 || panes.length >= MAX_PANES) return layout;
++  const half = shareOf(panes, index) / 2;
++  return {
++    panes: [
++      ...panes.slice(0, index),
++      { ...panes[index]!, share: half },
++      { id: newId, surfaceIds: [], activeId: null, share: half },
++      ...panes.slice(index + 1),
++    ],
++    focusedId: newId,
++  };
++}
++
++/** Moves tabs to another pane and shows the first of them there. */
++export function moveToPane(
++  layout: RightPanelLayout,
++  surfaceIds: readonly string[],
++  paneId: string,
++): RightPanelLayout | null {
++  const moving = new Set(surfaceIds);
++  if (moving.size === 0 || !layout.panes.some((pane) => pane.id === paneId)) return layout;
++  const panes = layout.panes.map((pane) =>
++    pane.id === paneId
++      ? {
++          ...pane,
++          surfaceIds: [...pane.surfaceIds.filter((id) => !moving.has(id)), ...surfaceIds],
++          activeId: surfaceIds[0]!,
++        }
++      : take(pane, moving),
++  );
++  return settle(layout.panes, panes, paneId);
++}
++
++/** Closes a pane without closing its tabs: they join the pane above. */
++export function joinAbove(layout: RightPanelLayout, paneId: string): RightPanelLayout | null {
++  const index = layout.panes.findIndex((pane) => pane.id === paneId);
++  const closing = layout.panes[index];
++  const above = layout.panes[index - 1];
++  if (!closing || !above) return layout;
++  const panes = layout.panes
++    .filter((pane) => pane.id !== paneId)
++    .map((pane) =>
++      pane.id === above.id
++        ? {
++            ...pane,
++            surfaceIds: [...pane.surfaceIds, ...closing.surfaceIds],
++            activeId: pane.activeId ?? closing.activeId,
++            share: pane.share + closing.share,
++          }
++        : pane,
++    );
++  return settle(layout.panes, panes, above.id);
++}
++
++export function shareOf(panes: readonly RightPanelPane[], index: number): number {
++  return index === 0
++    ? 1 - panes.slice(1).reduce((sum, pane) => sum + pane.share, 0)
++    : (panes[index]?.share ?? 0);
++}
++
++/** Sets a pane's height. The pane above gives or takes the difference. */
++export function resizePane(
++  layout: RightPanelLayout,
++  paneId: string,
++  share: number,
++): RightPanelLayout {
++  const index = layout.panes.findIndex((pane) => pane.id === paneId);
++  if (index < 1) return layout;
++  const both = shareOf(layout.panes, index - 1) + shareOf(layout.panes, index);
++  const next = Math.max(MIN_PANE_SHARE, Math.min(both - MIN_PANE_SHARE, share));
++  return {
++    ...layout,
++    panes: layout.panes.map((pane, at) =>
++      at === index
++        ? { ...pane, share: next }
++        : at === index - 1
++          ? { ...pane, share: both - next }
++          : pane,
++    ),
++  };
++}
++
++/**
++ * The tab to hand to the panel store's `moveSurfaces` so that `moving` ends up before `beforeId`,
++ * or last in the pane when null. That action lands after its target when moving to the right.
++ * Null when the tabs are there already.
++ */
++export function moveTarget(
++  order: readonly string[],
++  moving: readonly string[],
++  paneIds: readonly string[],
++  beforeId: string | null,
++): string | null {
++  const ids = new Set(moving);
++  const from = order.findIndex((id) => ids.has(id));
++  const rest = order.filter((id) => !ids.has(id));
++  const others = rest.filter((id) => paneIds.includes(id));
++  const last = others.at(-1);
++  if (beforeId === null) return last !== undefined && order.indexOf(last) > from ? last : null;
++  if (ids.has(beforeId) || !order.includes(beforeId)) return null;
++  if (order.indexOf(beforeId) < from) return beforeId;
++  const previous = rest[rest.indexOf(beforeId) - 1];
++  return previous !== undefined && order.indexOf(previous) > from ? previous : null;
++}
++
++export interface Box {
++  readonly left: number;
++  readonly top: number;
++  readonly right: number;
++  readonly bottom: number;
++}
++
++export interface PaneBoxes {
++  readonly id: string;
++  readonly bar: Box;
++  readonly content: Box;
++  readonly tabs: readonly (Box & { readonly id: string })[];
++}
++
++export type TabDrop =
++  | {
++      readonly kind: "join";
++      readonly paneId: string;
++      readonly beforeId: string | null;
++      readonly box: Box;
++    }
++  | { readonly kind: "split"; readonly paneId: string; readonly box: Box };
++
++const inside = (box: Box, x: number, y: number) =>
++  x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
++
++/** Where a dragged tab would land. Null leaves the drag to the order of its own tab bar. */
++export function tabDropAt(
++  panes: readonly PaneBoxes[],
++  sourceId: string,
++  /** The source pane has no other tab, so splitting it would only move the pane. */
++  sourceEmpties: boolean,
++  x: number,
++  y: number,
++): TabDrop | null {
++  for (const pane of panes) {
++    if (inside(pane.bar, x, y)) {
++      if (pane.id === sourceId) return null;
++      const next = pane.tabs.find((tab) => x < (tab.left + tab.right) / 2);
++      const edge = next?.left ?? pane.tabs.at(-1)?.right ?? pane.bar.left + 8;
++      return {
++        kind: "join",
++        paneId: pane.id,
++        beforeId: next?.id ?? null,
++        box: {
++          left: edge - 1,
++          right: edge + 1,
++          top: pane.bar.top + 6,
++          bottom: pane.bar.bottom - 6,
++        },
++      };
++    }
++    if (!inside(pane.content, x, y)) continue;
++    const { top, bottom } = pane.content;
++    const middle = (top + bottom) / 2;
++    const canSplit = panes.length < MAX_PANES && !(sourceEmpties && pane.id === sourceId);
++    if (canSplit && y > middle)
++      return { kind: "split", paneId: pane.id, box: { ...pane.content, top: middle } };
++    if (pane.id === sourceId) return null;
++    return { kind: "join", paneId: pane.id, beforeId: null, box: pane.content };
++  }
++  return null;
++}
+diff --git a/apps/web/src/components/chat/rightPanelPanes.ts b/apps/web/src/components/chat/rightPanelPanes.ts
+new file mode 100644
+index 0000000000000000000000000000000000000000..911c8d01919b998d666673abe3d7497b6b182eb9
+--- /dev/null
++++ b/apps/web/src/components/chat/rightPanelPanes.ts
+@@ -0,0 +1,134 @@
++import type { ScopedThreadRef } from "@t3tools/contracts/environment";
++import { scopedThreadKey } from "@t3tools/client-runtime/environment";
++import { create } from "zustand";
++import { persist } from "zustand/middleware";
++
++import { selectThreadRightPanelState, useRightPanelStore } from "../../rightPanelStore";
++import {
++  followTabs,
++  joinAbove,
++  moveTarget,
++  moveToPane,
++  type PanelTabs,
++  resizePane,
++  type RightPanelLayout,
++  splitBelow,
++  type TabDrop,
++} from "./rightPanelPanes.logic";
++
++/** The pane at the top, which is the whole panel while it isn't split. */
++export const FIRST_PANE_ID = "first";
++
++/**
++ * How each thread's right panel is split. The tabs themselves stay in `useRightPanelStore`, one list
++ * per thread, so everything that opens, closes or chooses a tab works the same with a split panel.
++ */
++export const useRightPanelPanesStore = create<{ layouts: Record<string, RightPanelLayout> }>()(
++  persist(() => ({ layouts: {} as Record<string, RightPanelLayout> }), {
++    name: "t3code:right-panel-panes:v1",
++    version: 1,
++  }),
++);
++
++function setLayout(threadKey: string, layout: RightPanelLayout | null) {
++  useRightPanelPanesStore.setState(({ layouts }) => {
++    if (layout !== null) return { layouts: { ...layouts, [threadKey]: layout } };
++    const { [threadKey]: _joined, ...rest } = layouts;
++    return { layouts: rest };
++  });
++}
++
++const layoutOf = (ref: ScopedThreadRef) =>
++  useRightPanelPanesStore.getState().layouts[scopedThreadKey(ref)] ?? null;
++
++function tabsOf(ref: ScopedThreadRef): PanelTabs {
++  const state = selectThreadRightPanelState(useRightPanelStore.getState().byThreadKey, ref);
++  return {
++    surfaceIds: state.surfaces.map((surface) => surface.id),
++    activeId: state.activeSurfaceId,
++  };
++}
++
++// Outside React, so a tab and the pane it belongs to change in the same paint.
++useRightPanelStore.subscribe((state, previous) => {
++  if (state.byThreadKey === previous.byThreadKey) return;
++  for (const [threadKey, layout] of Object.entries(useRightPanelPanesStore.getState().layouts)) {
++    const thread = state.byThreadKey[threadKey];
++    const before = previous.byThreadKey[threadKey];
++    if (thread === before) continue;
++    if (thread === undefined) {
++      setLayout(threadKey, null);
++      continue;
++    }
++    if (thread.surfaces === before?.surfaces && thread.activeSurfaceId === before.activeSurfaceId)
++      continue;
++    const next = followTabs(layout, before?.activeSurfaceId ?? null, {
++      surfaceIds: thread.surfaces.map((surface) => surface.id),
++      activeId: thread.activeSurfaceId,
++    });
++    setLayout(threadKey, next.layout);
++    const { activate } = next;
++    if (activate === null) continue;
++    useRightPanelStore.setState(({ byThreadKey }) => {
++      const current = byThreadKey[threadKey];
++      return current
++        ? {
++            byThreadKey: { ...byThreadKey, [threadKey]: { ...current, activeSurfaceId: activate } },
++          }
++        : {};
++    });
++  }
++});
++
++/** Keyboard shortcuts, and the tabs opened from the chat, go to the pane last used. */
++export function focusPane(ref: ScopedThreadRef, paneId: string) {
++  const layout = layoutOf(ref);
++  const pane = layout?.panes.find((candidate) => candidate.id === paneId);
++  if (!layout || !pane || layout.focusedId === paneId) return;
++  setLayout(scopedThreadKey(ref), { ...layout, focusedId: paneId });
++  if (pane.activeId !== null) useRightPanelStore.getState().revealSurface(ref, pane.activeId);
++}
++
++export function splitPane(ref: ScopedThreadRef, belowId: string): string {
++  const layout = layoutOf(ref);
++  const used = new Set(layout?.panes.map((pane) => pane.id));
++  let count = 1;
++  while (used.has(`pane-${count}`)) count += 1;
++  const newId = `pane-${count}`;
++  setLayout(scopedThreadKey(ref), splitBelow(layout, tabsOf(ref), belowId, newId));
++  return newId;
++}
++
++export function closePane(ref: ScopedThreadRef, paneId: string) {
++  const layout = layoutOf(ref);
++  if (layout) setLayout(scopedThreadKey(ref), joinAbove(layout, paneId));
++}
++
++export function setPaneShare(ref: ScopedThreadRef, paneId: string, share: number) {
++  const layout = layoutOf(ref);
++  if (layout) setLayout(scopedThreadKey(ref), resizePane(layout, paneId, share));
++}
++
++/** Moves open tabs to a pane, before `beforeId` or last. */
++export function placeInPane(
++  ref: ScopedThreadRef,
++  surfaceIds: readonly string[],
++  paneId: string,
++  beforeId: string | null = null,
++) {
++  const layout = layoutOf(ref);
++  const tabs = tabsOf(ref);
++  const moving = surfaceIds.filter((id) => tabs.surfaceIds.includes(id));
++  const pane = layout?.panes.find((candidate) => candidate.id === paneId);
++  if (!layout || !pane || moving.length === 0) return;
++  const target = moveTarget(tabs.surfaceIds, moving, pane.surfaceIds, beforeId);
++  setLayout(scopedThreadKey(ref), moveToPane(layout, moving, paneId));
++  const panel = useRightPanelStore.getState();
++  if (target !== null) panel.moveSurfaces(ref, moving, target);
++  panel.revealSurface(ref, moving[0]!);
++}
++
++export function dropTabs(ref: ScopedThreadRef, surfaceIds: readonly string[], drop: TabDrop) {
++  if (drop.kind === "join") placeInPane(ref, surfaceIds, drop.paneId, drop.beforeId);
++  else placeInPane(ref, surfaceIds, splitPane(ref, drop.paneId));
++}
+diff --git a/apps/web/src/components/preview/PreviewPanelShell.tsx b/apps/web/src/components/preview/PreviewPanelShell.tsx
+index 9ec950105fa1a0583046794cae00b1db8d8ac98e..13495ca2a35200b072e4c561a2684feb10edeb4b 100644
+--- a/apps/web/src/components/preview/PreviewPanelShell.tsx
++++ b/apps/web/src/components/preview/PreviewPanelShell.tsx
+@@ -19,7 +19,7 @@ import { cn } from "~/lib/utils";
+ 
+ import { RightPanelResizeHandle } from "./RightPanelResizeHandle";
+ 
+-export type PreviewPanelMode = "inline" | "sheet" | "sidebar" | "embedded";
++export type PreviewPanelMode = "inline" | "sheet" | "sidebar" | "embedded" | "pane";
+ 
+ interface PreviewPanelShellProps {
+   workspaceArea?: boolean;
+diff --git a/apps/web/src/lib/workspaceFocus.ts b/apps/web/src/lib/workspaceFocus.ts
+index 2960938c4d2a0954f0891c2228d6f3c758aefd91..471eb912f8c04fdfd0b6d08814fbd561ea396372 100644
+--- a/apps/web/src/lib/workspaceFocus.ts
++++ b/apps/web/src/lib/workspaceFocus.ts
+@@ -191,7 +191,9 @@ export function createWorkspaceFocusController(doc: Document) {
+                   element.textContent === previous.textContent)),
+           )
+         : undefined;
+-    const surface = area.querySelector<HTMLElement>("[data-right-panel-surface-content]");
++    const surface = area.querySelector<HTMLElement>(
++      "[data-right-panel-surface-content]:not([data-pane-unfocused])",
++    );
+     const surfaceControl = surface
+       ? Array.from(surface.querySelectorAll<HTMLElement>(FOCUSABLE_SELECTOR)).find(
+           (element) => belongs(element) && element.tabIndex >= 0,
+@@ -243,7 +245,9 @@ export function createWorkspaceFocusController(doc: Document) {
+           areas.find((element) => element.dataset.workspaceArea === "panel"))
+         : areas.find((element) => element.dataset.workspaceArea === name);
+     if (!area) return false;
+-    const surface = area.querySelector("[data-right-panel-surface-content]");
++    const surface = area.querySelector(
++      "[data-right-panel-surface-content]:not([data-pane-unfocused])",
++    );
+     // File panels sit in a wrapper, and one holding a kept document stays mounted, inert,
+     // behind the selected tab. Only the selected tab's own nodes count as its content.
+     const content = surface

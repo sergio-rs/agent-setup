@@ -1,0 +1,200 @@
+#!/usr/bin/env bash
+# Build the split-panel frontend for the T3 Code installed on this machine, Linux or macOS: T3's own source
+# at that release, with split-panel.patch on top. T3 itself is never changed, and if a step fails the frontend
+# in use stays as it was. Unofficial: not made or endorsed by T3 Tools.
+#
+#   t3-split-panel                 for the installed version
+#   t3-split-panel VERSION         for another release, such as 0.1.19-nightly.20261231.7071
+#   t3-split-panel --save          put your edits of the source back into split-panel.patch
+#   t3-split-panel --after-update  what the watcher runs: takes its turn, and tells you only if it fails
+#
+# T3_APP names the app when it isn't in the usual place.
+set -euo pipefail
+
+self="$0"
+if [[ -L $self ]]; then self="$(readlink "$self")"; fi
+here="$(cd "$(dirname "$self")" && pwd)"
+patch="$here/split-panel.patch"
+home="${HOME:?}/.local/share/t3-split-panel"
+source="$home/source"
+frontend="$home/frontend"
+log="$home/build.log"
+repo="${T3_SPLIT_REPO:-https://github.com/pingdotgg/t3code.git}"
+
+fail() { printf '\n%s\nThe frontend in use was not changed.\n' "$1" >&2; exit 1; }
+step() { # step NAME COMMAND...: one line for a person, the rest in the log
+  local name=$1
+  shift
+  printf '%s...\n' "$name"
+  "$@" >>"$log" 2>&1 || { tail -n 15 "$log" >&2; fail "Failed: $name. Full log: $log"; }
+}
+# After everything else on the machine and, with systemd, never more than 4 GB
+limited() {
+  if systemd-run --user --scope -q true 2>/dev/null; then
+    systemd-run --user --scope -q -p MemoryMax=4G -p MemorySwapMax=1G -p CPUWeight=20 nice -n 15 "$@"
+  else
+    nice -n 15 "$@"
+  fi
+}
+
+find_app() {
+  local app
+  if [[ -n ${T3_APP:-} ]]; then
+    app=$T3_APP
+    [[ -e $app ]] && echo "$app"
+    return
+  fi
+  if [[ $(uname) == Darwin ]]; then
+    set -- "/Applications/T3 Code (Nightly).app" "$HOME/Applications/T3 Code (Nightly).app" \
+      "/Applications/T3 Code.app" "$HOME/Applications/T3 Code.app"
+  else
+    set -- "$HOME"/Applications/T3-Code*.AppImage
+  fi
+  for app in "$@"; do
+    if [[ -e $app ]]; then echo "$app"; return; fi
+  done
+  return 1
+}
+
+version_of() { # version_of APP
+  if [[ -d $1 ]]; then
+    plutil -extract CFBundleShortVersionString raw -o - "$1/Contents/Info.plist" 2>/dev/null
+    return
+  fi
+  local dir
+  dir="$(mktemp -d)"
+  (cd "$dir" && "$1" --appimage-extract '*.desktop' >/dev/null 2>&1) || true
+  sed -n 's/^X-AppImage-Version=//p' "$dir"/squashfs-root/*.desktop 2>/dev/null | head -n 1
+  rm -rf "${dir:?}"
+}
+
+# The source as the last build left it, so that edits made there since are never thrown away
+source_tree() { git -C "$source" add -A && git -C "$source" write-tree; }
+edited() { [[ -f $home/applied && $(source_tree) != "$(cat "$home/applied")" ]]; }
+
+take_lock() {
+  local pid
+  if ! mkdir "$home/lock" 2>/dev/null; then
+    pid="$(cat "$home/lock/pid" 2>/dev/null || true)"
+    if [[ -z $pid ]] || kill -0 "$pid" 2>/dev/null; then fail "Another build is running."; fi
+    rm -rf "${home:?}/lock" # its build died
+    mkdir "$home/lock" 2>/dev/null || fail "Another build is running."
+  fi
+  echo $$ >"$home/lock/pid"
+  trap 'rm -rf "${home:?}/lock"' EXIT
+}
+
+apply_patch() {
+  git apply --3way --index "$patch" >>"$log" 2>&1 && return
+  git diff --name-only --diff-filter=U >&2 || true
+  git reset -q --hard
+  source_tree >"$home/applied"
+  fail "T3 changed the same lines as the split panel. Until it is adapted: View, Restore Bundled Frontend.
+To adapt it: cd $source && git apply --3way --index $patch
+Then settle the conflicts, run: t3-split-panel --save, and build again."
+}
+
+save() {
+  [[ -d $source/.git ]] || fail "There is no source yet: build first."
+  if git -C "$source" grep -qE '^(<<<<<<<|>>>>>>>) '; then fail "There are conflicts left in $source."; fi
+  source_tree >"$home/applied.new"
+  git -C "$source" diff --cached --full-index --binary HEAD >"$home/patch.new"
+  [[ -s $home/patch.new ]] || fail "The source in $source has no change to save."
+  cat "$home/patch.new" >"$patch"
+  mv "$home/applied.new" "$home/applied"
+  rm "${home:?}/patch.new"
+  echo "Saved in $patch"
+}
+
+build() {
+  local version=${1:-} app stamp file
+  if [[ -z $version ]]; then
+    app="$(find_app)" || fail "Can't find T3 Code. Say where it is: T3_APP=/path/to/it t3-split-panel"
+    version="$(version_of "$app")" || true
+    [[ -n $version ]] || fail "Can't tell the version of $app."
+  fi
+  [[ $version =~ ^[0-9][0-9A-Za-z.-]*$ ]] || fail "Not a version: $version"
+  stamp="$version $(cksum <"$patch")"
+  if [[ $(cat "$frontend/.built-for" 2>/dev/null) == "$stamp" ]]; then
+    echo "Already built for T3 $version. Nothing to do."
+    return
+  fi
+
+  echo "T3 $version"
+  command -v vp >/dev/null || fail "Vite+ is missing, which T3 builds with: https://viteplus.dev/guide/"
+  [[ $(df -Pk "$home" | awk 'NR == 2 { print $4 }') -ge 3000000 ]] || fail "Less than 3 GB free on the disk."
+  if [[ ! -d $source/.git ]]; then
+    git init -q "$source"
+    git -C "$source" remote add origin "$repo"
+  elif edited; then
+    fail "The source in $source has edits. Save them first: t3-split-panel --save"
+  fi
+  cd "$source"
+
+  # Without a branch or tag of its own, so git clears the older releases by itself
+  step "Downloading its source" git fetch --depth 1 --no-tags --filter=blob:none origin "refs/tags/v$version"
+  step "Opening it" git checkout -q -f --detach FETCH_HEAD
+  echo "Adding the split panel..."
+  apply_patch
+  source_tree >"$home/applied"
+
+  step "Installing what it needs, the first time a few minutes" limited vp i --frozen-lockfile --ignore-scripts \
+    --filter @t3tools/monorepo --filter '@t3tools/oxlint-plugin-t3code...' --filter '@t3tools/web...'
+  set --
+  while IFS= read -r file; do
+    case $file in *.browser.test.*) ;; *.ts | *.tsx) set -- "$@" "$file" ;; esac
+  done < <(git diff --cached --name-only --diff-filter=d HEAD)
+  step "Checking the code" limited vp exec effect-tsgo vp check "$@"
+  cd apps/web
+  export APP_VERSION="$version" T3CODE_WEB_SOURCEMAP=false
+  step "Building, about a minute" limited vp build
+  step "Getting the browser for the start check" vp exec playwright install --only-shell chromium
+  step "Checking that it starts" limited vp exec node scripts/verify-built-boot.ts
+
+  # T3 watches the folder: the page goes in after the files it needs, and the old files leave last
+  mkdir -p "$frontend"
+  step "Swapping it in" rsync -a --exclude /index.html dist/ "$frontend/"
+  cp dist/index.html "$frontend/index.html.new" && mv "$frontend/index.html.new" "$frontend/index.html"
+  echo "$stamp" >"$frontend/.built-for"
+  rsync -a --delete --exclude /.built-for dist/ "$frontend/"
+  rm -rf "${source:?}/apps/web/dist"
+  printf '\nReady for T3 %s. The first time, in T3: View, Use Custom Frontend..., paste this folder, Trust and Use\n  %s\n' \
+    "$version" "$frontend"
+}
+
+tell() { # tell TITLE TEXT
+  if [[ $(uname) == Darwin ]]; then
+    osascript -e 'on run argv' -e 'display notification (item 2 of argv) with title (item 1 of argv)' -e 'end run' "$1" "$2"
+  else
+    notify-send -u critical -a "T3 split panel" "$1" "$2"
+  fi
+}
+
+after_update() {
+  local out="$home/after-update.log" code=0 turn=""
+  sleep "${T3_SPLIT_WAIT:-5}" # the updater may still be finishing
+  if command -v heavy-job >/dev/null; then turn=heavy-job; fi
+  for _ in 1 2 3; do
+    code=0
+    $turn "$here/build" >"$out" 2>&1 || code=$?
+    [[ $code == 75 ]] || break # 75: the queue never let it start
+  done
+  cat "$out"
+  if [[ $code == 0 ]]; then rm -f "${home:?}/told"; return; fi
+  cmp -s "$out" "$home/told" && return "$code" # once is enough: a Mac tries again each hour
+  cp "$out" "$home/told"
+  tell "The split panel wasn't built for the new T3" \
+    "$(grep -v '^$' "$out" | grep -v 'was not changed' | tail -n 2 | cut -c1-200)
+Until it is: View, Restore Bundled Frontend. More in $out" || true
+  return "$code"
+}
+
+mkdir -p "$home"
+case ${1:-} in
+  -h | --help) sed -n '2,/^set/{/^#/s/^# \{0,1\}//p;}' "$here/build" ;;
+  --after-update) after_update ;;
+  --app) find_app ;; # for install
+  --save) take_lock; save ;;
+  -*) echo "Unknown option: $1" >&2; exit 1 ;;
+  *) take_lock; : >"$log"; build "${1:-}" ;;
+esac
