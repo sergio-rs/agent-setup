@@ -25,10 +25,10 @@ thread, and copy its pictures here before you show them.
 **Working mode.** Claude threads on a machine with the pstack plugin start their brief with
 `/pstack:poteto-mode`.
 
-**A task that never starts.** T3 holds a delegated task for a provider with no quota until its limit
-resets, and tells nobody. Delegate with `mode: "wait"` and `timeoutMs: 20000`, then `t3_thread_read` it
-once: if its run has no `startedAt`, `task_cancel` it and send the task to the next model. If it has,
-end your turn as usual: its completion still wakes you.
+**A delegated task without quota.** From T3 Code 0.1.19, one whose limit resets in over five minutes fails
+at once, which wakes you with the reset time: give it to the next model then. Before 0.1.19, T3 holds it and
+tells nobody: delegate with `mode: "wait"` and `timeoutMs: 20000`, then `t3_thread_read` it once, and if its
+run has no `startedAt`, `task_cancel` it and use the next model.
 
 **A thread that stops on its quota.** It can't message you, and T3 snoozes it until the reset. Before
 the first launch, start `python3 watch-stopped.py` (in this skill's folder) as a background command with
