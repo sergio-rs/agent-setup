@@ -55,6 +55,9 @@ counting other coordinators' threads:
   thread began. If the repo's own commands wait for their turn, the brief says nothing about waiting,
   only to run them in the background; if they don't, it says to start them with `heavy-job`, if the
   machine has it (`heavy-job --help`), or it repeats this rule. Never have a thread write its own waiting script: they all start together.
+  A job of under about two minutes and 2 GB (one picture, one page in a browser, a few tests) goes with
+  `heavy-job --beside`, so it can run next to a long one that shares its turn instead of waiting for it.
+  Not one that times what it draws, and not a render that fills the graphics card.
 
 The user's memory or rules may set other limits, such as a machine where agents have a memory cap.
 
